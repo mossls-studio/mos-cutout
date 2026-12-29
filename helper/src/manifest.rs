@@ -7,7 +7,7 @@ use crate::engine::{CacheMode, CutoutMode, DespillMode, ModelPreset, OutputMode,
 use serde_json::{json, Value};
 
 pub const EFFECT_ID: &str = "mos.cutout";
-pub const HELPER_VERSION: &str = "1.4.0";
+pub const HELPER_VERSION: &str = "1.5.0";
 
 // Flat parameter indices (must match `manifest()` declaration order).
 // `text` params occupy 0 flat slots (live in `texts[]`).

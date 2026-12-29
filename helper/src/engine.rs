@@ -429,16 +429,18 @@ fn hybrid_edge_key(
     let band_r = p.edge_band.round().clamp(0.0, 20.0) as usize;
     let key_strength = (p.edge_key_strength * 0.01).clamp(0.0, 1.0);
 
-    // Step 1: Punch out high-confidence pure chroma-screen holes/gaps left inside by AI.
+    // Step 1: In ChromaScreen mode with a high-saturation green/blue screen, reconcile AI matte
+    // against actual screen color in BOTH directions:
+    //   a) Punch out pure screen pixels that AI falsely kept inside (neck gaps / cloak holes).
+    //   b) Recover clearly non-screen pixels (e.g. white fluttering cloak / dark hair) that AI
+    //      randomly dropped to 0.0 on some frames — eliminates giant flashing cutouts!
     let mut ai_clean = ai_raw.to_vec();
     let mut punched = vec![false; n];
-    if p.hole_punch && matches!(bg.kind, BgKind::Green | BgKind::Blue) {
+    let mut recovered = vec![false; n];
+    if matches!(bg.kind, BgKind::Green | BgKind::Blue) {
         let thr = p.hole_threshold.clamp(0.35, 0.98);
         let bg_ex = bg.strength.max(0.20);
         for i in 0..n {
-            if ai_clean[i] <= 0.02 {
-                continue;
-            }
             let o = i * 4;
             let sa = src_pixels.get(o + 3).copied().unwrap_or(0.0);
             if sa <= 1e-4 {
@@ -454,12 +456,30 @@ fn hybrid_edge_key(
                 BgKind::Generic => 0.0,
             };
             let ratio = excess / bg_ex;
-            if ratio >= thr {
-                ai_clean[i] = 0.0;
-                punched[i] = true;
-            } else if ratio >= thr - 0.14 {
-                let t = (ratio - (thr - 0.14)) / 0.14;
-                ai_clean[i] *= (1.0 - t).clamp(0.0, 1.0);
+
+            // (a) Punch out enclosed pure screen holes/gaps.
+            if p.hole_punch && ai_clean[i] > 0.02 {
+                if ratio >= thr {
+                    ai_clean[i] = 0.0;
+                    punched[i] = true;
+                    continue;
+                } else if ratio >= thr - 0.14 {
+                    let t = (ratio - (thr - 0.14)) / 0.14;
+                    ai_clean[i] *= (1.0 - t).clamp(0.0, 1.0);
+                }
+            }
+
+            // (b) Recover non-screen foreground pixels that AI accidentally dropped (e.g. white cloak).
+            // Never recover pure near-black letterbox/padding bars unless luminance > 0.035 or AI says > 0.
+            let max_c = r.max(g).max(b);
+            if ai_clean[i] < 0.95 && ratio <= 0.18 && max_c > 0.035 {
+                let conf = ((0.18 - ratio) / 0.14).clamp(0.0, 1.0);
+                if conf > 0.85 {
+                    ai_clean[i] = 1.0;
+                    recovered[i] = true;
+                } else if conf > ai_clean[i] {
+                    ai_clean[i] = conf;
+                }
             }
         }
     }
@@ -486,7 +506,7 @@ fn hybrid_edge_key(
     for i in 0..n {
         let ai = ai_clean[i].clamp(0.0, 1.0);
         // Use 0.72 instead of 0.92 because dark anime hair interiors often sit around 0.80..0.95.
-        if inner[i] > 0.72 && !punched[i] {
+        if (inner[i] > 0.72 || recovered[i]) && !punched[i] {
             out_matte[i] = 1.0;
             if p.lock_interior {
                 solid_core[i] = true;
@@ -865,5 +885,42 @@ mod tests {
         };
         let out = compose(&src, &raw, w, h, &p, CacheSource::Fresh, None);
         assert!((out[(16 * w + 16) * 4 + 3] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn chroma_recovery_saves_white_cloak_dropped_by_ai() {
+        let w = 32;
+        let h = 32;
+        let mut src = vec![0.0f32; w * h * 4];
+        let mut raw = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                src[i * 4 + 3] = 1.0;
+                if (10..22).contains(&x) && (10..22).contains(&y) {
+                    // White fluttering cloak pixel that AI randomly dropped to 0.0!
+                    src[i * 4] = 0.92;
+                    src[i * 4 + 1] = 0.94;
+                    src[i * 4 + 2] = 0.95;
+                    raw[i] = 0.0;
+                } else {
+                    // Solid green screen.
+                    src[i * 4] = 0.05;
+                    src[i * 4 + 1] = 0.88;
+                    src[i * 4 + 2] = 0.08;
+                    raw[i] = 0.0;
+                }
+            }
+        }
+        let p = Params {
+            cutout_mode: CutoutMode::ChromaScreen,
+            edge_feather: 0.0,
+            ..Params::default()
+        };
+        let out = compose(&src, &raw, w, h, &p, CacheSource::Fresh, None);
+        let cloak_a = out[(16 * w + 16) * 4 + 3];
+        let bg_a = out[(2 * w + 2) * 4 + 3];
+        assert!((cloak_a - 1.0).abs() < 1e-4, "white cloak must be recovered opaque, got {cloak_a}");
+        assert!(bg_a < 1e-4, "green screen must stay transparent, got {bg_a}");
     }
 }
