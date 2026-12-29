@@ -23,6 +23,8 @@
     "cache_mode": "Permanent Cache Mode",
     "cache_dir": "Cache Directory (blank=auto)",
     "precache_radius": "Fallback Pre-cache Radius (frames)",
+    "edge_band": "Boundary Keying Band (px)",
+    "edge_key_strength": "Boundary Unmix Strength %",
     "edge_shift": "Edge Shrink/Expand (px)",
     "edge_feather": "Edge Feather (px)",
     "black_clip": "Black Clip",

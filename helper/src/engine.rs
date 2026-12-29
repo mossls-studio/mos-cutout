@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 MOSSLS
 
-//! Pure Rust semantic-matte refinement, edge morphology, feathering, despill,
-//! and output compositing core for `mos.cutout` (decoupled from protocol JSON).
+//! Pure Rust hybrid semantic-boundary cutout engine for `mos.cutout`:
+//!   1. AI matte defines **interior** (solid core, never bleeds) vs **exterior** (pure background).
+//!   2. Outside region automatically estimates the solid background color (median RGB).
+//!   3. ONLY inside the narrow boundary band (eroded/dilated AI contour), performs
+//!      solid-background alpha keying + foreground color unmixing + edge despill.
+//!
+//! Decoupled from protocol JSON so it can be reused directly in future plugin hosts.
 
 use crate::cache::CacheSource;
 
@@ -25,6 +30,7 @@ pub enum CacheMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DespillMode {
+    Auto,
     Off,
     Green,
     Blue,
@@ -47,6 +53,8 @@ pub struct Params {
     pub cache_mode: CacheMode,
     pub cache_dir: String,
     pub precache_radius: usize,
+    pub edge_band: f32,
+    pub edge_key_strength: f32,
     pub edge_shift: f32,
     pub edge_feather: f32,
     pub black_clip: f32,
@@ -68,14 +76,16 @@ impl Default for Params {
             cache_mode: CacheMode::Normal,
             cache_dir: String::new(),
             precache_radius: 120,
+            edge_band: 6.0,
+            edge_key_strength: 90.0,
             edge_shift: 0.0,
             edge_feather: 0.5,
-            black_clip: 0.02,
-            white_clip: 0.98,
+            black_clip: 0.03,
+            white_clip: 0.97,
             gamma: 1.0,
             invert_matte: false,
-            despill_mode: DespillMode::Off,
-            despill_strength: 80.0,
+            despill_mode: DespillMode::Auto,
+            despill_strength: 90.0,
             bg_color: [0.0, 1.0, 0.0],
             output_mode: OutputMode::RgbaCutout,
             mix: 100.0,
@@ -83,7 +93,91 @@ impl Default for Params {
     }
 }
 
-/// Apply clip, gamma, inversion, morphological edge shift, and box-blur feather to raw matte.
+#[derive(Clone, Copy, Debug)]
+struct DetectedBg {
+    rgb: [f32; 3],
+    kind: BgKind,
+    strength: f32,
+    valid: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BgKind {
+    Green,
+    Blue,
+    Generic,
+}
+
+fn median(mut vals: Vec<f32>) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    vals[vals.len() / 2]
+}
+
+/// Sample the AI-confirmed exterior (`ai_matte < 0.05`) to find the actual solid background color.
+fn estimate_bg_color(src_pixels: &[f32], ai_matte: &[f32], w: usize, h: usize) -> DetectedBg {
+    let n = w.saturating_mul(h);
+    let step = (n / 4096).max(1);
+    let mut rs = Vec::with_capacity(2048);
+    let mut gs = Vec::with_capacity(2048);
+    let mut bs = Vec::with_capacity(2048);
+
+    let mut i = 0usize;
+    while i < n {
+        let a_ai = ai_matte.get(i).copied().unwrap_or(1.0);
+        let o = i * 4;
+        let sa = src_pixels.get(o + 3).copied().unwrap_or(0.0);
+        if a_ai < 0.05 && sa > 0.6 {
+            let inv = 1.0 / sa;
+            rs.push((src_pixels[o] * inv).clamp(0.0, 1.0));
+            gs.push((src_pixels[o + 1] * inv).clamp(0.0, 1.0));
+            bs.push((src_pixels[o + 2] * inv).clamp(0.0, 1.0));
+        }
+        i += step;
+    }
+
+    if rs.len() < 16 {
+        return DetectedBg {
+            rgb: [0.0, 0.0, 0.0],
+            kind: BgKind::Generic,
+            strength: 0.0,
+            valid: false,
+        };
+    }
+
+    let br = median(rs);
+    let bg = median(gs);
+    let bb = median(bs);
+    let g_excess = bg - br.max(bb);
+    let b_excess = bb - br.max(bg);
+
+    if g_excess > 0.18 {
+        DetectedBg {
+            rgb: [br, bg, bb],
+            kind: BgKind::Green,
+            strength: g_excess,
+            valid: true,
+        }
+    } else if b_excess > 0.18 {
+        DetectedBg {
+            rgb: [br, bg, bb],
+            kind: BgKind::Blue,
+            strength: b_excess,
+            valid: true,
+        }
+    } else {
+        DetectedBg {
+            rgb: [br, bg, bb],
+            kind: BgKind::Generic,
+            strength: 0.0,
+            valid: true,
+        }
+    }
+}
+
+/// Apply clip, gamma, inversion, morphological edge shift, and feather to raw matte.
 pub fn refine_matte(raw: &[f32], w: usize, h: usize, p: &Params) -> Vec<f32> {
     let n = w.saturating_mul(h);
     let mut matte = vec![0.0f32; n];
@@ -135,7 +229,6 @@ fn morph_separable(src: &[f32], w: usize, h: usize, r: usize, dilate: bool) -> V
     let mut tmp = vec![0.0f32; w * h];
     let mut dst = vec![0.0f32; w * h];
 
-    // Horizontal pass.
     for y in 0..h {
         let row = y * w;
         for x in 0..w {
@@ -150,7 +243,6 @@ fn morph_separable(src: &[f32], w: usize, h: usize, r: usize, dilate: bool) -> V
         }
     }
 
-    // Vertical pass.
     for y in 0..h {
         let y0 = y.saturating_sub(r);
         let y1 = (y + r).min(h - 1);
@@ -200,22 +292,41 @@ fn box_blur_separable(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     dst
 }
 
-/// Remove solid-background color spill ONLY along the semi-transparent edge band.
+/// Remove solid-background color spill ONLY inside the boundary band.
 #[inline]
-fn apply_edge_despill(rgb: [f32; 3], matte: f32, p: &Params) -> [f32; 3] {
-    if p.despill_mode == DespillMode::Off || p.despill_strength <= 0.001 {
+fn apply_edge_despill(
+    rgb: [f32; 3],
+    band_w: f32,
+    matte: f32,
+    bg: DetectedBg,
+    p: &Params,
+) -> [f32; 3] {
+    let eff_mode = match p.despill_mode {
+        DespillMode::Auto => {
+            if !bg.valid {
+                return rgb;
+            }
+            match bg.kind {
+                BgKind::Green => DespillMode::Green,
+                BgKind::Blue => DespillMode::Blue,
+                BgKind::Generic => return rgb,
+            }
+        }
+        other => other,
+    };
+    if eff_mode == DespillMode::Off || p.despill_strength <= 0.001 {
         return rgb;
     }
     let strength = (p.despill_strength * 0.01).clamp(0.0, 1.0);
-    // Focus strongly on semi-transparent boundary (0 < a < 1) so solid interior stays untouched.
-    let edge_w = (4.0 * matte * (1.0 - matte)).clamp(0.0, 1.0).powf(0.6);
+    // Active across both the AI boundary band and semi-transparent edge pixels; never interior!
+    let edge_w = band_w.max((4.0 * matte * (1.0 - matte)).clamp(0.0, 1.0).powf(0.55));
     let w = (edge_w * strength).clamp(0.0, 1.0);
     if w <= 1e-4 {
         return rgb;
     }
     let [mut r, mut g, mut b] = rgb;
-    match p.despill_mode {
-        DespillMode::Off => {}
+    match eff_mode {
+        DespillMode::Off | DespillMode::Auto => {}
         DespillMode::Green => {
             let limit = r.max(b);
             if g > limit {
@@ -230,25 +341,126 @@ fn apply_edge_despill(rgb: [f32; 3], matte: f32, p: &Params) -> [f32; 3] {
         }
         DespillMode::CustomColor => {
             let br = p.bg_color[0].clamp(0.0, 1.0);
-            let bg = p.bg_color[1].clamp(0.0, 1.0);
+            let bgc = p.bg_color[1].clamp(0.0, 1.0);
             let bb = p.bg_color[2].clamp(0.0, 1.0);
-            let b_len2 = br * br + bg * bg + bb * bb;
-            if b_len2 > 1e-4 {
-                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                // Softly pull semi-transparent pixels away from the background tint toward neutral luma.
-                let dist = ((r - br).powi(2) + (g - bg).powi(2) + (b - bb).powi(2)).sqrt();
-                let prox = (1.0 - dist / 1.2).clamp(0.0, 1.0);
-                let pull = w * prox;
-                r = r + (luma - r) * pull;
-                g = g + (luma - g) * pull;
-                b = b + (luma - b) * pull;
-            }
+            let dist = ((r - br).powi(2) + (g - bgc).powi(2) + (b - bb).powi(2)).sqrt();
+            let prox = (1.0 - dist / 1.1).clamp(0.0, 1.0);
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            let pull = w * prox;
+            r = r + (luma - r) * pull;
+            g = g + (luma - g) * pull;
+            b = b + (luma - b) * pull;
         }
     }
     [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]
 }
 
-/// Composite refined matte over the premultiplied RGBA f32 source frame.
+/// Hybrid boundary refine: AI decides interior vs exterior; boundary band runs exact chroma keying & unmixing.
+fn hybrid_edge_key(
+    src_pixels: &[f32],
+    ai_raw: &[f32],
+    w: usize,
+    h: usize,
+    bg: DetectedBg,
+    p: &Params,
+) -> (Vec<f32>, Vec<f32>) {
+    let n = w.saturating_mul(h);
+    let band_r = p.edge_band.round().clamp(0.0, 20.0) as usize;
+    let key_strength = (p.edge_key_strength * 0.01).clamp(0.0, 1.0);
+
+    if band_r == 0 || key_strength <= 0.001 || !bg.valid {
+        return (ai_raw.to_vec(), vec![0.0f32; n]);
+    }
+
+    let inner = morph_separable(ai_raw, w, h, band_r, false);
+    let outer = morph_separable(ai_raw, w, h, band_r, true);
+
+    let mut out_matte = vec![0.0f32; n];
+    let mut band_mask = vec![0.0f32; n];
+
+    for i in 0..n {
+        let ai = ai_raw.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        // Solid interior (locked to AI) or pure exterior (locked to AI).
+        if inner[i] > 0.92 {
+            out_matte[i] = 1.0;
+            continue;
+        }
+        if outer[i] < 0.05 {
+            out_matte[i] = 0.0;
+            continue;
+        }
+
+        // Inside the AI-defined boundary band: compute exact solid-background alpha.
+        let band_w = (outer[i] - inner[i]).clamp(0.0, 1.0);
+        band_mask[i] = band_w;
+
+        let o = i * 4;
+        let sa = src_pixels.get(o + 3).copied().unwrap_or(0.0);
+        if sa <= 1e-4 {
+            out_matte[i] = 0.0;
+            continue;
+        }
+        let inv = 1.0 / sa;
+        let r = (src_pixels[o] * inv).clamp(0.0, 1.0);
+        let g = (src_pixels[o + 1] * inv).clamp(0.0, 1.0);
+        let b = (src_pixels[o + 2] * inv).clamp(0.0, 1.0);
+
+        let key_a = match bg.kind {
+            BgKind::Green => {
+                let excess = g - r.max(b);
+                let bg_ex = bg.strength.max(0.18);
+                let spill = (excess / bg_ex).clamp(0.0, 1.5);
+                // Hair & anti-aliased edge ramp: clean cutoff without eating non-green interior.
+                (1.0 - (spill - 0.08) / 0.62).clamp(0.0, 1.0)
+            }
+            BgKind::Blue => {
+                let excess = b - r.max(g);
+                let bg_ex = bg.strength.max(0.18);
+                let spill = (excess / bg_ex).clamp(0.0, 1.5);
+                (1.0 - (spill - 0.08) / 0.62).clamp(0.0, 1.0)
+            }
+            BgKind::Generic => {
+                let dr = r - bg.rgb[0];
+                let dg = g - bg.rgb[1];
+                let db = b - bg.rgb[2];
+                let dist = (dr * dr + dg * dg + db * db).sqrt();
+                ((dist - 0.06) / 0.24).clamp(0.0, 1.0)
+            }
+        };
+
+        // For green/blue screens inside the boundary band, chroma excess is far sharper than AI mask;
+        // for generic solid colors, blend conservatively with AI to avoid eating matching subject colors.
+        let blend = match bg.kind {
+            BgKind::Green | BgKind::Blue => band_w * key_strength,
+            BgKind::Generic => band_w * key_strength * 0.55,
+        };
+        let refined = ai + (key_a - ai) * blend;
+        // Never allow background pixels well outside AI contour to pop back in.
+        out_matte[i] = refined.min((outer[i] * 1.15).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    }
+
+    (out_matte, band_mask)
+}
+
+/// Unmix solid background color contribution from semi-transparent boundary RGB.
+#[inline]
+fn unmix_foreground(rgb: [f32; 3], matte: f32, band_w: f32, bg: DetectedBg) -> [f32; 3] {
+    if !bg.valid || band_w <= 0.05 || matte <= 0.03 || matte >= 0.98 {
+        return rgb;
+    }
+    let inv = 1.0 / matte.max(0.12);
+    let ur = ((rgb[0] - (1.0 - matte) * bg.rgb[0]) * inv).clamp(0.0, 1.0);
+    let ug = ((rgb[1] - (1.0 - matte) * bg.rgb[1]) * inv).clamp(0.0, 1.0);
+    let ub = ((rgb[2] - (1.0 - matte) * bg.rgb[2]) * inv).clamp(0.0, 1.0);
+    let t = (band_w * 0.75).clamp(0.0, 1.0);
+    [
+        rgb[0] + (ur - rgb[0]) * t,
+        rgb[1] + (ug - rgb[1]) * t,
+        rgb[2] + (ub - rgb[2]) * t,
+    ]
+}
+
+/// Composite hybrid AI-boundary refined matte over premultiplied RGBA f32 source frame.
 pub fn compose(
     src_pixels: &[f32],
     raw_matte: &[f32],
@@ -258,7 +470,20 @@ pub fn compose(
     cache_src: CacheSource,
 ) -> Vec<f32> {
     let n = w.saturating_mul(h);
-    let matte = refine_matte(raw_matte, w, h, p);
+    let ai_norm = if p.invert_matte {
+        raw_matte.iter().map(|&v| 1.0 - v.clamp(0.0, 1.0)).collect::<Vec<_>>()
+    } else {
+        raw_matte.iter().map(|&v| v.clamp(0.0, 1.0)).collect::<Vec<_>>()
+    };
+
+    let bg = estimate_bg_color(src_pixels, &ai_norm, w, h);
+    let (hybrid, band_mask) = hybrid_edge_key(src_pixels, &ai_norm, w, h, bg, p);
+
+    // Apply clip / gamma / shift / feather (inversion already handled above).
+    let mut no_inv = p.clone();
+    no_inv.invert_matte = false;
+    let matte = refine_matte(&hybrid, w, h, &no_inv);
+
     let mix = (p.mix * 0.01).clamp(0.0, 1.0);
     let mut out = vec![0.0f32; n * 4];
 
@@ -271,18 +496,23 @@ pub fn compose(
 
         let rgb = if sa > 1e-4 {
             let inv = 1.0 / sa;
-            [(sr * inv).clamp(0.0, 1.0), (sg * inv).clamp(0.0, 1.0), (sb * inv).clamp(0.0, 1.0)]
+            [
+                (sr * inv).clamp(0.0, 1.0),
+                (sg * inv).clamp(0.0, 1.0),
+                (sb * inv).clamp(0.0, 1.0),
+            ]
         } else {
             [0.0, 0.0, 0.0]
         };
 
         let m = matte[i];
+        let bw = band_mask[i];
         let eff_a = (sa * m).clamp(0.0, 1.0);
-        let clean = apply_edge_despill(rgb, m, p);
+        let unmixed = unmix_foreground(rgb, m, bw, bg);
+        let clean = apply_edge_despill(unmixed, bw, m, bg, p);
 
         let [dr, dg, db, da] = match p.output_mode {
             OutputMode::RgbaCutout | OutputMode::CacheStatus => {
-                // Output strictly premultiplied RGBA so EffectCraft's `over` compositor is clean.
                 [clean[0] * eff_a, clean[1] * eff_a, clean[2] * eff_a, eff_a]
             }
             OutputMode::AlphaMatte => {
@@ -291,19 +521,20 @@ pub fn compose(
             }
             OutputMode::SolidBgPreview => {
                 let br = p.bg_color[0].clamp(0.0, 1.0);
-                let bg = p.bg_color[1].clamp(0.0, 1.0);
+                let bgc = p.bg_color[1].clamp(0.0, 1.0);
                 let bb = p.bg_color[2].clamp(0.0, 1.0);
-                let rr = clean[0] * eff_a + br * (1.0 - eff_a);
-                let rg = clean[1] * eff_a + bg * (1.0 - eff_a);
-                let rb = clean[2] * eff_a + bb * (1.0 - eff_a);
-                [rr, rg, rb, 1.0]
+                [
+                    clean[0] * eff_a + br * (1.0 - eff_a),
+                    clean[1] * eff_a + bgc * (1.0 - eff_a),
+                    clean[2] * eff_a + bb * (1.0 - eff_a),
+                    1.0,
+                ]
             }
             OutputMode::EdgeOverlay => {
-                // Highlight foreground in green tint and semi-transparent edge band in magenta/red.
-                let edge = (4.0 * m * (1.0 - m)).clamp(0.0, 1.0);
-                let rr = rgb[0] * 0.65 + edge * 0.95;
-                let rg = rgb[1] * 0.65 + m * (1.0 - edge) * 0.35;
-                let rb = rgb[2] * 0.65 + edge * 0.25;
+                // Green = AI-locked interior, Red/Magenta = active boundary keying band!
+                let rr = rgb[0] * 0.45 + bw * 0.95;
+                let rg = rgb[1] * 0.45 + m * (1.0 - bw) * 0.45;
+                let rb = rgb[2] * 0.45 + bw * 0.35;
                 [rr.min(1.0), rg.min(1.0), rb.min(1.0), sa.max(0.001)]
             }
         };
@@ -323,12 +554,12 @@ pub fn compose(
 
 fn draw_status_badge(out: &mut [f32], w: usize, h: usize, src: CacheSource) {
     let color: [f32; 3] = match src {
-        CacheSource::MemHit => [0.12, 0.92, 0.45],      // bright green
-        CacheSource::DiskHit => [0.16, 0.78, 0.98],     // cyan
-        CacheSource::Fresh => [0.98, 0.76, 0.16],       // amber
-        CacheSource::MissReadOnly => [0.96, 0.24, 0.24], // red
-        CacheSource::Cleared => [0.75, 0.40, 0.98],     // purple
-        CacheSource::Fallback => [0.60, 0.60, 0.60],    // gray
+        CacheSource::MemHit => [0.12, 0.92, 0.45],
+        CacheSource::DiskHit => [0.16, 0.78, 0.98],
+        CacheSource::Fresh => [0.98, 0.76, 0.16],
+        CacheSource::MissReadOnly => [0.96, 0.24, 0.24],
+        CacheSource::Cleared => [0.75, 0.40, 0.98],
+        CacheSource::Fallback => [0.60, 0.60, 0.60],
     };
     let pad = (w.min(h) / 48).clamp(4, 18);
     let size = (w.min(h) / 28).clamp(10, 32);
@@ -348,34 +579,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refine_and_compose_preserves_solid_interior() {
-        let w = 16;
-        let h = 16;
+    fn hybrid_keeps_same_color_interior_and_removes_green_edge_halo() {
+        let w = 40;
+        let h = 40;
         let mut src = vec![0.0f32; w * h * 4];
         let mut raw = vec![0.0f32; w * h];
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
-                src[i * 4] = 0.2;
-                src[i * 4 + 1] = 0.9;
-                src[i * 4 + 2] = 0.2;
-                src[i * 4 + 3] = 1.0;
-                if (4..12).contains(&x) && (4..12).contains(&y) {
+                let in_subject = (10..30).contains(&x) && (10..30).contains(&y);
+                if in_subject {
+                    // Pure green pixel INSIDE subject core must remain 100% opaque & untouched!
+                    src[i * 4] = 0.05;
+                    src[i * 4 + 1] = 0.95;
+                    src[i * 4 + 2] = 0.05;
+                    src[i * 4 + 3] = 1.0;
                     raw[i] = 1.0;
+                } else {
+                    // Solid green background.
+                    src[i * 4] = 0.05;
+                    src[i * 4 + 1] = 0.95;
+                    src[i * 4 + 2] = 0.05;
+                    src[i * 4 + 3] = 1.0;
+                    // Simulate sloppy AI halo right outside subject edge (x == 9 or 30).
+                    if (9..31).contains(&x) && (9..31).contains(&y) {
+                        raw[i] = 0.65;
+                    }
                 }
             }
         }
         let p = Params {
-            despill_mode: DespillMode::Green,
+            edge_band: 4.0,
+            edge_key_strength: 100.0,
+            edge_feather: 0.0,
+            despill_mode: DespillMode::Auto,
             despill_strength: 100.0,
             ..Params::default()
         };
         let out = compose(&src, &raw, w, h, &p, CacheSource::Fresh);
-        // Corner background must be fully transparent.
-        assert!(out[3] < 1e-4);
-        // Solid interior (8,8) must keep green completely untouched by edge despill.
-        let c = (8 * w + 8) * 4;
-        assert!((out[c + 3] - 1.0).abs() < 1e-4);
-        assert!((out[c + 1] - 0.9).abs() < 1e-4);
+        // Interior center (20,20) must be locked opaque & green untouched!
+        let c = (20 * w + 20) * 4;
+        assert!((out[c + 3] - 1.0).abs() < 1e-3, "interior must stay solid");
+        assert!((out[c + 1] - 0.95).abs() < 1e-2, "interior green must stay intact");
+        // Sloppy green halo pixel (9,20) MUST be keyed cleanly to ~0 alpha!
+        let halo = (20 * w + 9) * 4;
+        assert!(out[halo + 3] < 0.08, "green halo should be removed, got {}", out[halo + 3]);
     }
 }

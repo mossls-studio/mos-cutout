@@ -7,7 +7,7 @@ use crate::engine::{CacheMode, DespillMode, ModelPreset, OutputMode, Params};
 use serde_json::{json, Value};
 
 pub const EFFECT_ID: &str = "mos.cutout";
-pub const HELPER_VERSION: &str = "1.0.0";
+pub const HELPER_VERSION: &str = "1.1.0";
 
 // Flat parameter indices (must match `manifest()` declaration order).
 // Note: `text` params occupy 0 flat slots and live in `texts[]`.
@@ -17,24 +17,26 @@ pub const IDX_MODEL_PRESET: usize = 0;
 pub const IDX_CACHE_MODE: usize = 1;
 // text: cache_dir -> texts[1]
 pub const IDX_PRECACHE_RADIUS: usize = 2;
-pub const IDX_EDGE_SHIFT: usize = 3;
-pub const IDX_EDGE_FEATHER: usize = 4;
-pub const IDX_BLACK_CLIP: usize = 5;
-pub const IDX_WHITE_CLIP: usize = 6;
-pub const IDX_GAMMA: usize = 7;
-pub const IDX_INVERT_MATTE: usize = 8;
-pub const IDX_DESPILL_MODE: usize = 9;
-pub const IDX_DESPILL_STRENGTH: usize = 10;
-pub const IDX_BG_COLOR_R: usize = 11;
-pub const IDX_BG_COLOR_G: usize = 12;
-pub const IDX_BG_COLOR_B: usize = 13;
+pub const IDX_EDGE_BAND: usize = 3;
+pub const IDX_EDGE_KEY_STRENGTH: usize = 4;
+pub const IDX_EDGE_SHIFT: usize = 5;
+pub const IDX_EDGE_FEATHER: usize = 6;
+pub const IDX_BLACK_CLIP: usize = 7;
+pub const IDX_WHITE_CLIP: usize = 8;
+pub const IDX_GAMMA: usize = 9;
+pub const IDX_INVERT_MATTE: usize = 10;
+pub const IDX_DESPILL_MODE: usize = 11;
+pub const IDX_DESPILL_STRENGTH: usize = 12;
+pub const IDX_BG_COLOR_R: usize = 13;
+pub const IDX_BG_COLOR_G: usize = 14;
+pub const IDX_BG_COLOR_B: usize = 15;
 #[allow(dead_code)]
-pub const IDX_BG_COLOR_A: usize = 14;
-pub const IDX_OUTPUT_MODE: usize = 15;
-pub const IDX_MIX: usize = 16;
+pub const IDX_BG_COLOR_A: usize = 16;
+pub const IDX_OUTPUT_MODE: usize = 17;
+pub const IDX_MIX: usize = 18;
 
 #[cfg(test)]
-pub const FLAT_LEN: usize = 17;
+pub const FLAT_LEN: usize = 19;
 
 pub fn manifest() -> Value {
     json!({
@@ -44,7 +46,7 @@ pub fn manifest() -> Value {
         "category": "MOS 视效",
         "version": HELPER_VERSION,
         "author": "MOSSLS",
-        "description": "纯色/简单背景 AI 语义自动抠像插件（防串色，不吃同色相连主体）：支持 BiRefNet-lite / IS-Net Anime / U2Netp / 自定义 ONNX，内置 RLE 永久磁盘缓存，支持一键全面推理预缓存整段与手动释放缓存，边缘收缩/羽化/裁剪/去溢色全部实时吃缓存。",
+        "description": "混合语义边界抠像插件（AI 分内外防串色 + 边界带纯色精准反解与去溢色）：AI 锁死内部主体与外部纯色，仅在内外边缘细带执行色键反解与溢色消除；内置 RLE 永久磁盘缓存、一键全面推理与手动释放。",
         "params": [
             {
                 "id": "model_preset",
@@ -100,9 +102,33 @@ pub fn manifest() -> Value {
                 "integer": true
             },
             {
+                "id": "edge_band",
+                "name": "边界精修带宽度 (px)",
+                "group": "内外边界精修 (实时)",
+                "type": "slider",
+                "default": 6.0,
+                "min": 0.0,
+                "max": 20.0,
+                "sliderMin": 0.0,
+                "sliderMax": 12.0,
+                "decimals": 1
+            },
+            {
+                "id": "edge_key_strength",
+                "name": "边界纯色反解强度 %",
+                "group": "内外边界精修 (实时)",
+                "type": "slider",
+                "default": 90.0,
+                "min": 0.0,
+                "max": 100.0,
+                "sliderMin": 0.0,
+                "sliderMax": 100.0,
+                "decimals": 1
+            },
+            {
                 "id": "edge_shift",
                 "name": "边缘收缩/扩张 (px)",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "slider",
                 "default": 0.0,
                 "min": -12.0,
@@ -114,7 +140,7 @@ pub fn manifest() -> Value {
             {
                 "id": "edge_feather",
                 "name": "边缘羽化 (px)",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "slider",
                 "default": 0.5,
                 "min": 0.0,
@@ -126,9 +152,9 @@ pub fn manifest() -> Value {
             {
                 "id": "black_clip",
                 "name": "黑场裁剪 (背景归零)",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "slider",
-                "default": 0.02,
+                "default": 0.03,
                 "min": 0.0,
                 "max": 0.95,
                 "sliderMin": 0.0,
@@ -138,9 +164,9 @@ pub fn manifest() -> Value {
             {
                 "id": "white_clip",
                 "name": "白场裁剪 (主体实心)",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "slider",
-                "default": 0.98,
+                "default": 0.97,
                 "min": 0.05,
                 "max": 1.0,
                 "sliderMin": 0.50,
@@ -150,7 +176,7 @@ pub fn manifest() -> Value {
             {
                 "id": "gamma",
                 "name": "蒙版伽马",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "slider",
                 "default": 1.0,
                 "min": 0.2,
@@ -162,7 +188,7 @@ pub fn manifest() -> Value {
             {
                 "id": "invert_matte",
                 "name": "反转蒙版",
-                "group": "边缘精修 (实时)",
+                "group": "内外边界精修 (实时)",
                 "type": "checkbox",
                 "default": false
             },
@@ -171,7 +197,13 @@ pub fn manifest() -> Value {
                 "name": "边缘去溢色 (Despill)",
                 "group": "去溢色与预览",
                 "type": "popup",
-                "options": ["关闭", "绿幕去溢色", "蓝幕去溢色", "自定义底色去溢色"],
+                "options": [
+                    "自动检测（推荐）",
+                    "关闭",
+                    "绿幕去溢色",
+                    "蓝幕去溢色",
+                    "自定义底色去溢色"
+                ],
                 "default": 0
             },
             {
@@ -179,7 +211,7 @@ pub fn manifest() -> Value {
                 "name": "去溢色强度 %",
                 "group": "去溢色与预览",
                 "type": "slider",
-                "default": 80.0,
+                "default": 90.0,
                 "min": 0.0,
                 "max": 100.0,
                 "sliderMin": 0.0,
@@ -202,7 +234,7 @@ pub fn manifest() -> Value {
                     "透明抠像 (RGBA)",
                     "Alpha 蒙版 (灰度)",
                     "纯色替换测试",
-                    "边缘叠色检查",
+                    "内外边界带检查 (绿=内部 红=边界精修带)",
                     "缓存状态角标 (绿=内存 青=磁盘 橙=新算)"
                 ],
                 "default": 0
@@ -256,10 +288,11 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
         2 => CacheMode::ReadOnly,
         _ => CacheMode::ClearAll,
     };
-    let despill_mode = match i_at(flat, IDX_DESPILL_MODE, 0).clamp(0, 3) {
-        0 => DespillMode::Off,
-        1 => DespillMode::Green,
-        2 => DespillMode::Blue,
+    let despill_mode = match i_at(flat, IDX_DESPILL_MODE, 0).clamp(0, 4) {
+        0 => DespillMode::Auto,
+        1 => DespillMode::Off,
+        2 => DespillMode::Green,
+        3 => DespillMode::Blue,
         _ => DespillMode::CustomColor,
     };
     let output_mode = match i_at(flat, IDX_OUTPUT_MODE, 0).clamp(0, 4) {
@@ -276,14 +309,16 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
         cache_mode,
         cache_dir: text_at(texts, 1),
         precache_radius: i_at(flat, IDX_PRECACHE_RADIUS, 120).clamp(1, 600) as usize,
+        edge_band: f_at(flat, IDX_EDGE_BAND, 6.0).clamp(0.0, 20.0) as f32,
+        edge_key_strength: f_at(flat, IDX_EDGE_KEY_STRENGTH, 90.0).clamp(0.0, 100.0) as f32,
         edge_shift: f_at(flat, IDX_EDGE_SHIFT, 0.0).clamp(-12.0, 12.0) as f32,
         edge_feather: f_at(flat, IDX_EDGE_FEATHER, 0.5).clamp(0.0, 12.0) as f32,
-        black_clip: f_at(flat, IDX_BLACK_CLIP, 0.02).clamp(0.0, 0.95) as f32,
-        white_clip: f_at(flat, IDX_WHITE_CLIP, 0.98).clamp(0.05, 1.0) as f32,
+        black_clip: f_at(flat, IDX_BLACK_CLIP, 0.03).clamp(0.0, 0.95) as f32,
+        white_clip: f_at(flat, IDX_WHITE_CLIP, 0.97).clamp(0.05, 1.0) as f32,
         gamma: f_at(flat, IDX_GAMMA, 1.0).clamp(0.2, 3.0) as f32,
         invert_matte: b_at(flat, IDX_INVERT_MATTE, false),
         despill_mode,
-        despill_strength: f_at(flat, IDX_DESPILL_STRENGTH, 80.0).clamp(0.0, 100.0) as f32,
+        despill_strength: f_at(flat, IDX_DESPILL_STRENGTH, 90.0).clamp(0.0, 100.0) as f32,
         bg_color: [
             f_at(flat, IDX_BG_COLOR_R, 0.0).clamp(0.0, 1.0) as f32,
             f_at(flat, IDX_BG_COLOR_G, 1.0).clamp(0.0, 1.0) as f32,
