@@ -45,6 +45,7 @@ pub enum CacheSource {
     MemHit,
     DiskHit,
     Fresh,
+    #[allow(dead_code)]
     MissReadOnly,
     Cleared,
     Fallback,

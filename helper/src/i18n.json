@@ -12,17 +12,18 @@
     "en": "AI semantic cutout for solid/simple backgrounds (prevents color bleeding into touching same-color regions). Supports BiRefNet-lite / IS-Net Anime / U2Netp / custom ONNX with permanent RLE disk cache, one-click full pre-inference, manual cache release, and real-time cached edge refinement & despill."
   },
   "groups": {
-    "缓存设置": "Cache Settings",
-    "抠像引擎": "Cutout Engine",
-    "边缘精修": "Edge Refine",
-    "去溢色与预览": "Despill & Preview"
+    "抠像引擎": { "zh": "抠像引擎", "en": "Cutout Engine" },
+    "边缘精修": { "zh": "边缘精修", "en": "Edge Refine" },
+    "去溢色": { "zh": "去溢色", "en": "Despill" },
+    "缓存设置": { "zh": "缓存设置", "en": "Cache Settings" },
+    "输出": { "zh": "输出", "en": "Output" }
   },
   "params": {
-    "precache_enable": "Start Pre-cache (Permanent)",
+    "cache_bar": "Cache Controls",
+    "precache_trigger": "precache_trigger",
     "cache_mode": "Cache Mode",
     "cache_dir": "Cache Directory (Custom Mode)",
     "precache_radius": "Fallback Scan Radius (frames)",
-    "clear_cache": "Release All Cache",
     "cutout_mode": "Cutout Mode",
     "model_preset": "AI Model",
     "model_path": "Custom ONNX Path",

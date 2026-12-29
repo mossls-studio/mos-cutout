@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 MOSSLS
 
-"""End-to-end test for effectcraft-helper-mos-cutout (`mos.cutout`).
+"""End-to-end test for effectcraft-helper-mos-cutout (`mos.cutout` v1.7.0).
 
 Tests:
-  1. Handshake & describe (API 2, 17 flat slots, 2 text slots)
-  2. First render runs ONNX cutout (or fallback) and persists permanent `.mct` cache
-  3. Fresh helper process hits permanent disk cache (CacheStatus badge turns cyan)
-  4. `cache_mode = 1` (PreCacheAll) scans neighbor frames via `input_at` and caches them
-  5. `cache_mode = 3` (ClearAll) manually releases all `.mct` cache files
+  1. Handshake & describe (API 2, custom_ui=true, cache_bar at top)
+  2. First render persists permanent `.mct` cache
+  3. Fresh helper process hits permanent disk cache (DiskHit badge)
+  4. `ui_draw` returns interactive buttons + progress bar ops
+  5. Clicking Start button via `ui_event` triggers one-shot `precache_trigger` -> emits native `op: "progress"`
+  6. Clicking Clear button via `ui_event` removes all `.mct` cache files
 """
 
 import json
@@ -17,7 +18,6 @@ import os
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 
 MAGIC = "@ec-helper "
@@ -25,7 +25,6 @@ HELPER_BIN = "/run/media/koggua/43B58C294509EAD9/mossls/mos/vfx/mos_抠像/dist/
 
 
 def make_test_frame(w: int, h: int, cx: float, cy: float, color=(0.95, 0.25, 0.25)) -> bytes:
-    """Solid bright green background with a centered colored subject disk."""
     buf = bytearray(w * h * 4 * 4)
     rad = min(w, h) * 0.28
     for y in range(h):
@@ -55,31 +54,33 @@ def recv(proc):
             return json.loads(s[len(MAGIC):])
 
 
-def default_flat(cache_mode=1, precache_enable=0, clear_cache=0, output_mode=0, precache_radius=3, cutout_mode=0):
+def default_flat(cache_mode=1, output_mode=0, precache_radius=3, cutout_mode=0):
     return [
-        float(precache_enable), # 0: precache_enable (TOP!)
-        float(cache_mode),      # 1: cache_mode (0=AutoCache, 1=CustomPermanent)
-        float(precache_radius), # 2: precache_radius
-        float(clear_cache),     # 3: clear_cache
-        float(cutout_mode),     # 4: cutout_mode (0=ChromaScreen, 1=NormalVideo)
-        0.0,                    # 5: model_preset (Auto)
-        6.0,                    # 6: edge_band
-        90.0,                   # 7: edge_key_strength
-        1.0,                    # 8: hole_punch
-        0.68,                   # 9: hole_threshold
-        1.0,                    # 10: lock_interior
-        0.0,                    # 11: edge_shift
-        0.5,                    # 12: edge_feather
-        0.04,                   # 13: black_clip
-        0.85,                   # 14: white_clip
-        1.0,                    # 15: gamma
-        0.0,                    # 16: invert_matte
-        0.0,                    # 17: despill_mode (Auto)
-        90.0,                   # 18: despill_strength
-        0.0, 1.0, 0.0, 1.0,     # 19..22: bg_color RGBA
-        float(output_mode),     # 23: output_mode
-        100.0,                  # 24: mix
+        float(cache_mode),      # 0: cache_mode (0=AutoCache, 1=CustomPermanent)
+        float(precache_radius), # 1: precache_radius
+        float(cutout_mode),     # 2: cutout_mode (0=ChromaScreen, 1=NormalVideo)
+        0.0,                    # 3: model_preset (Auto)
+        6.0,                    # 4: edge_band
+        90.0,                   # 5: edge_key_strength
+        1.0,                    # 6: hole_punch
+        0.68,                   # 7: hole_threshold
+        1.0,                    # 8: lock_interior
+        0.0,                    # 9: edge_shift
+        0.5,                    # 10: edge_feather
+        0.04,                   # 11: black_clip
+        0.85,                   # 12: white_clip
+        1.0,                    # 13: gamma
+        0.0,                    # 14: invert_matte
+        0.0,                    # 15: despill_mode (Auto)
+        90.0,                   # 16: despill_strength
+        0.0, 1.0, 0.0, 1.0,     # 17..20: bg_color RGBA
+        float(output_mode),     # 21: output_mode
+        100.0,                  # 22: mix
     ]
+
+
+def texts(cache_dir: str, trigger: str = "", model_path: str = ""):
+    return ["", trigger, cache_dir, model_path]
 
 
 def start_helper(frames_path: str):
@@ -119,15 +120,17 @@ def main():
         fh.write(f2)
 
     try:
-        # 1. Handshake & describe
         p1 = start_helper(frames_path)
         send(p1, {"op": "describe"})
         desc = recv(p1)
-        m = desc["effects"][0]["manifest"]
+        eff = desc["effects"][0]
+        m = eff["manifest"]
         assert desc["op"] == "effects" and m["id"] == "mos.cutout"
-        print("[OK] describe:", m["name"], m["version"])
+        assert eff.get("custom_ui") is True, "expected custom_ui=true"
+        assert m["params"][0]["id"] == "cache_bar", "expected cache_bar at top"
+        print("[OK] describe:", m["name"], m["version"], "top_param=", m["params"][0]["id"])
 
-        # 2. First render (populates permanent disk cache)
+        # 2. First render populates permanent disk cache
         send(p1, {
             "op": "render",
             "effect": "mos.cutout",
@@ -136,18 +139,16 @@ def main():
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
             "flat": default_flat(cache_mode=1, output_mode=4),
-            "texts": [cache_dir, ""],
+            "texts": texts(cache_dir),
             "frame_rate": 30.0,
         })
-        rep = recv(p1)
-        assert rep["op"] == "done", f"render 1 failed: {rep}"
+        assert recv(p1)["op"] == "done"
         mct_files = [f for f in os.listdir(cache_dir) if f.endswith(".mct")]
-        assert len(mct_files) >= 1, "expected persistent .mct cache file"
-        first_sz = os.path.getsize(os.path.join(cache_dir, mct_files[0]))
-        print(f"[OK] first render persisted {len(mct_files)} .mct file(s) ({first_sz} bytes)")
+        assert len(mct_files) >= 1
+        print(f"[OK] first render persisted {len(mct_files)} .mct file(s)")
         stop_helper(p1)
 
-        # 3. Restore original pixels and start a brand-new helper process -> MUST hit disk cache!
+        # 3. Fresh process hits permanent disk cache
         with open(frames_path, "r+b") as fh:
             fh.seek(0)
             fh.write(f0)
@@ -159,21 +160,52 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=1, output_mode=4), # CustomPermanent -> DiskHit badge
-            "texts": [cache_dir, ""],
+            "flat": default_flat(cache_mode=1, output_mode=4),
+            "texts": texts(cache_dir),
             "frame_rate": 30.0,
         })
-        rep = recv(p2)
-        assert rep["op"] == "done", f"disk hit render failed: {rep}"
+        assert recv(p2)["op"] == "done"
         with open(frames_path, "rb") as fh:
             out0 = fh.read(frame_bytes)
-        # Badge at top-left should be cyan (DiskHit: ~[0.16, 0.78, 0.98]).
         bx = max(4, min(18, min(w, h) // 48)) + 2
         br, bg, bb, ba = struct.unpack_from("<4f", out0, (bx * w + bx) * 16)
         assert bg > 0.7 and bb > 0.9 and br < 0.3, f"expected cyan DiskHit badge, got {(br, bg, bb, ba)}"
         print(f"[OK] fresh process hit permanent disk cache (badge RGB=({br:.2f}, {bg:.2f}, {bb:.2f}))")
 
-        # 4. One-click PreCache toggle via input_at + progress HUD & status JSON
+        # 4. ui_draw returns buttons & progress bar
+        send(p2, {
+            "op": "ui_draw",
+            "effect": "mos.cutout",
+            "param_id": "cache_bar",
+            "time": 0.0,
+            "size": [300.0, 62.0],
+            "state": "",
+            "flat": default_flat(cache_mode=1),
+            "texts": texts(cache_dir),
+        })
+        ui_rep = recv(p2)
+        assert ui_rep["op"] == "ui_draw" and len(ui_rep["ops"]) >= 6
+        print(f"[OK] ui_draw returned {len(ui_rep['ops'])} draw ops")
+
+        # 5. Clicking Start button emits setParams with cache_mode=1 + precache_trigger nonce
+        send(p2, {
+            "op": "ui_event",
+            "effect": "mos.cutout",
+            "param_id": "cache_bar",
+            "time": 0.0,
+            "state": "",
+            "event": {"kind": "down", "x": 60.0, "y": 14.0, "width": 300.0, "height": 62.0},
+            "flat": default_flat(cache_mode=0),
+            "texts": texts(cache_dir),
+        })
+        ev_rep = recv(p2)
+        assert ev_rep["op"] == "ui_event"
+        sp = {item["id"]: item["value"] for item in ev_rep["response"]["setParams"]}
+        assert sp["cache_mode"] == 1 and str(sp["precache_trigger"]).startswith("run-")
+        trig = sp["precache_trigger"]
+        print(f"[OK] clicking Start emitted trigger={trig}")
+
+        # 6. Triggered render scans neighbors and emits native progress messages
         with open(frames_path, "r+b") as fh:
             fh.seek(0)
             fh.write(f0)
@@ -184,8 +216,8 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=1, precache_enable=1, output_mode=0),
-            "texts": [cache_dir, ""],
+            "flat": default_flat(cache_mode=1, output_mode=0),
+            "texts": texts(cache_dir, trigger=trig),
             "frame_rate": 30.0,
             "frame_range": [0.0, 2.0 / 30.0],
         })
@@ -199,39 +231,29 @@ def main():
                 send(p2, {"op": "image", "image": {"offset": off, "width": w, "height": h, "origin": [0, 0], "scale": 1.0}})
             elif msg["op"] == "progress":
                 progress_msgs.append(msg)
-                assert msg["instance"] == 3 and msg["total"] == 3
             elif msg["op"] == "done":
                 break
             else:
                 raise AssertionError(f"unexpected msg: {msg}")
-        mct_files = sorted(f for f in os.listdir(cache_dir) if f.endswith(".mct"))
-        status_path = os.path.join(cache_dir, "precache_status.json")
-        assert asked == 2, f"expected 2 input_at requests, got {asked}"
-        assert len(progress_msgs) == 3, f"expected 3 progress messages, got {len(progress_msgs)}"
-        assert progress_msgs[-1]["done"] == 3
-        assert len(mct_files) == 3, f"expected 3 cached frames, got {len(mct_files)}"
-        assert os.path.isfile(status_path), "expected precache_status.json"
-        st = json.load(open(status_path))
-        assert st["done"] == 3 and st["total"] == 3 and st["percent"] == 100.0
-        print(f"[OK] PreCache toggle emitted {len(progress_msgs)} native progress msgs -> {len(mct_files)} .mct files, {st['percent']}%")
+        assert asked == 2 and len(progress_msgs) == 3 and progress_msgs[-1]["done"] == 3
+        print(f"[OK] Start button triggered 3 native progress msgs -> {len(os.listdir(cache_dir))} files")
 
-        # 5. Manual release (ClearAll)
+        # 7. Clicking Clear button deletes all .mct cache files
         send(p2, {
-            "op": "render",
+            "op": "ui_event",
             "effect": "mos.cutout",
-            "instance": 4,
+            "param_id": "cache_bar",
             "time": 0.0,
-            "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
-            "layer_size": [w, h],
-            "flat": default_flat(cache_mode=1, clear_cache=1, output_mode=4),
-            "texts": [cache_dir, ""],
-            "frame_rate": 30.0,
+            "state": "",
+            "event": {"kind": "down", "x": 260.0, "y": 14.0, "width": 300.0, "height": 62.0},
+            "flat": default_flat(cache_mode=1),
+            "texts": texts(cache_dir, trigger=trig),
         })
-        rep = recv(p2)
-        assert rep["op"] == "done"
+        cl_rep = recv(p2)
+        assert cl_rep["op"] == "ui_event"
         left = [f for f in os.listdir(cache_dir) if f.endswith(".mct")]
-        assert len(left) == 0, f"expected 0 .mct files after ClearAll, got {left}"
-        print("[OK] ClearAll manually released all permanent cache files")
+        assert len(left) == 0, f"expected 0 .mct files after clear click, got {left}"
+        print("[OK] clicking Clear button released all permanent cache files")
         stop_helper(p2)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

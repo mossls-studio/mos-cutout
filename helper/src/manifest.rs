@@ -7,42 +7,50 @@ use crate::engine::{CacheMode, CutoutMode, DespillMode, ModelPreset, OutputMode,
 use serde_json::{json, Value};
 
 pub const EFFECT_ID: &str = "mos.cutout";
-pub const HELPER_VERSION: &str = "1.6.0";
+pub const HELPER_VERSION: &str = "1.7.0";
 
 // Flat parameter indices (must match `manifest()` declaration order).
-// `text` params occupy 0 flat slots (live in `texts[]`).
+// `text`, `hidden`, and `custom_ui` params occupy 0 flat slots (live in `texts[]`).
 // `color` params occupy 4 flat slots [R, G, B, A].
-pub const IDX_PRECACHE_ENABLE: usize = 0;
-pub const IDX_CACHE_MODE: usize = 1;
-// text: cache_dir -> texts[0]
-pub const IDX_PRECACHE_RADIUS: usize = 2;
-pub const IDX_CLEAR_CACHE: usize = 3;
-pub const IDX_CUTOUT_MODE: usize = 4;
-pub const IDX_MODEL_PRESET: usize = 5;
-// text: model_path -> texts[1]
-pub const IDX_EDGE_BAND: usize = 6;
-pub const IDX_EDGE_KEY_STRENGTH: usize = 7;
-pub const IDX_HOLE_PUNCH: usize = 8;
-pub const IDX_HOLE_THRESHOLD: usize = 9;
-pub const IDX_LOCK_INTERIOR: usize = 10;
-pub const IDX_EDGE_SHIFT: usize = 11;
-pub const IDX_EDGE_FEATHER: usize = 12;
-pub const IDX_BLACK_CLIP: usize = 13;
-pub const IDX_WHITE_CLIP: usize = 14;
-pub const IDX_GAMMA: usize = 15;
-pub const IDX_INVERT_MATTE: usize = 16;
-pub const IDX_DESPILL_MODE: usize = 17;
-pub const IDX_DESPILL_STRENGTH: usize = 18;
-pub const IDX_BG_COLOR_R: usize = 19;
-pub const IDX_BG_COLOR_G: usize = 20;
-pub const IDX_BG_COLOR_B: usize = 21;
+pub const IDX_CACHE_MODE: usize = 0;
+pub const IDX_PRECACHE_RADIUS: usize = 1;
+pub const IDX_CUTOUT_MODE: usize = 2;
+pub const IDX_MODEL_PRESET: usize = 3;
+pub const IDX_EDGE_BAND: usize = 4;
+pub const IDX_EDGE_KEY_STRENGTH: usize = 5;
+pub const IDX_HOLE_PUNCH: usize = 6;
+pub const IDX_HOLE_THRESHOLD: usize = 7;
+pub const IDX_LOCK_INTERIOR: usize = 8;
+pub const IDX_EDGE_SHIFT: usize = 9;
+pub const IDX_EDGE_FEATHER: usize = 10;
+pub const IDX_BLACK_CLIP: usize = 11;
+pub const IDX_WHITE_CLIP: usize = 12;
+pub const IDX_GAMMA: usize = 13;
+pub const IDX_INVERT_MATTE: usize = 14;
+pub const IDX_DESPILL_MODE: usize = 15;
+pub const IDX_DESPILL_STRENGTH: usize = 16;
+pub const IDX_BG_COLOR_R: usize = 17;
+pub const IDX_BG_COLOR_G: usize = 18;
+pub const IDX_BG_COLOR_B: usize = 19;
 #[allow(dead_code)]
-pub const IDX_BG_COLOR_A: usize = 22;
-pub const IDX_OUTPUT_MODE: usize = 23;
-pub const IDX_MIX: usize = 24;
+pub const IDX_BG_COLOR_A: usize = 20;
+pub const IDX_OUTPUT_MODE: usize = 21;
+pub const IDX_MIX: usize = 22;
+
+// texts[] indices:
+//   texts[0]: cache_bar (custom_ui opaque state)
+//   texts[1]: precache_trigger (hidden nonce string bumped when clicking Start button)
+//   texts[2]: cache_dir (text)
+//   texts[3]: model_path (text)
+pub const TXT_CACHE_BAR: usize = 0;
+pub const TXT_PRECACHE_TRIGGER: usize = 1;
+pub const TXT_CACHE_DIR: usize = 2;
+pub const TXT_MODEL_PATH: usize = 3;
 
 #[cfg(test)]
-pub const FLAT_LEN: usize = 25;
+pub const FLAT_LEN: usize = 23;
+#[cfg(test)]
+pub const TEXT_LEN: usize = 4;
 
 pub fn manifest() -> Value {
     json!({
@@ -52,15 +60,25 @@ pub fn manifest() -> Value {
         "category": "MOS 视效",
         "version": HELPER_VERSION,
         "author": "MOSSLS",
-        "description": "双模式 AI 抠像插件（绿幕/纯色模式 + 视频正常抠像模式）：支持自动缓存与自选永久缓存，选中「自选永久缓存」后可勾选顶部「开始演算」执行整段预缓存并上报原生进度条。",
+        "description": "双模式 AI 抠像插件（绿幕/纯色模式 + 视频正常抠像模式）：顶部提供交互式「开始演算」与「释放缓存」按钮及实时进度条；支持自动缓存与自选永久缓存、内部实心锁定与非背景色自动救回。",
         "params": [
-            // ── 永久缓存（顶部直达） ──
+            // ── 缓存设置（最顶部） ──
             {
-                "id": "precache_enable",
-                "name": "开始演算（永久缓存）",
+                "id": "cache_bar",
+                "name": "缓存控制",
                 "group": "缓存设置",
-                "type": "checkbox",
-                "default": false
+                "type": "custom_ui",
+                "default": "",
+                "height": 62.0,
+                "expanded": true,
+                "popout": false
+            },
+            {
+                "id": "precache_trigger",
+                "name": "precache_trigger",
+                "group": "缓存设置",
+                "type": "hidden",
+                "default": ""
             },
             {
                 "id": "cache_mode",
@@ -91,13 +109,6 @@ pub fn manifest() -> Value {
                 "sliderMin": 10,
                 "sliderMax": 300,
                 "integer": true
-            },
-            {
-                "id": "clear_cache",
-                "name": "释放全部缓存",
-                "group": "缓存设置",
-                "type": "checkbox",
-                "default": false
             },
             // ── 抠像引擎 ──
             {
@@ -363,15 +374,16 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
         3 => OutputMode::EdgeOverlay,
         _ => OutputMode::CacheStatus,
     };
+    let trigger = text_at(texts, TXT_PRECACHE_TRIGGER);
 
     Params {
         cutout_mode,
         model_preset,
-        model_path: text_at(texts, 1),
+        model_path: text_at(texts, TXT_MODEL_PATH),
         cache_mode,
-        precache_enable: b_at(flat, IDX_PRECACHE_ENABLE, false),
-        clear_cache: b_at(flat, IDX_CLEAR_CACHE, false),
-        cache_dir: text_at(texts, 0),
+        precache_enable: !trigger.trim().is_empty(),
+        clear_cache: false,
+        cache_dir: text_at(texts, TXT_CACHE_DIR),
         precache_radius: i_at(flat, IDX_PRECACHE_RADIUS, 120).clamp(1, 600) as usize,
         edge_band: f_at(flat, IDX_EDGE_BAND, 6.0).clamp(0.0, 20.0) as f32,
         edge_key_strength: f_at(flat, IDX_EDGE_KEY_STRENGTH, 90.0).clamp(0.0, 100.0) as f32,
@@ -415,12 +427,12 @@ mod tests {
         let mut texts = 0usize;
         for p in params {
             match p["type"].as_str().unwrap() {
-                "text" => texts += 1,
+                "text" | "hidden" | "custom_ui" => texts += 1,
                 "color" => slots += 4,
                 _ => slots += 1,
             }
         }
         assert_eq!(slots, FLAT_LEN);
-        assert_eq!(texts, 2);
+        assert_eq!(texts, TEXT_LEN);
     }
 }

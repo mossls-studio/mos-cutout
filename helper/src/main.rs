@@ -91,6 +91,38 @@ enum Req {
     Destroy {
         instance: u64,
     },
+    UiDraw {
+        #[allow(dead_code)]
+        effect: String,
+        #[allow(dead_code)]
+        param_id: String,
+        #[allow(dead_code)]
+        time: f64,
+        size: [f32; 2],
+        #[allow(dead_code)]
+        state: String,
+        flat: Vec<f64>,
+        #[serde(default)]
+        texts: Vec<String>,
+    },
+    UiPixels {
+        #[allow(dead_code)]
+        effect: String,
+    },
+    UiEvent {
+        #[allow(dead_code)]
+        effect: String,
+        #[allow(dead_code)]
+        param_id: String,
+        #[allow(dead_code)]
+        time: f64,
+        #[allow(dead_code)]
+        state: String,
+        event: serde_json::Value,
+        flat: Vec<f64>,
+        #[serde(default)]
+        texts: Vec<String>,
+    },
     Ping,
     Shutdown,
 }
@@ -111,6 +143,8 @@ struct Host {
     frames: Option<File>,
     depth: u32,
     active_instances: Vec<u64>,
+    last_trigger: std::collections::HashMap<u64, String>,
+    trigger_seq: u64,
     shutting_down: bool,
 }
 
@@ -227,6 +261,8 @@ fn main() {
         frames: None,
         depth: 0,
         active_instances: Vec::new(),
+        last_trigger: std::collections::HashMap::new(),
+        trigger_seq: 0,
         shutting_down: false,
     };
 
@@ -272,7 +308,7 @@ fn main() {
                 lang::localize_manifest(&mut m);
                 host.send(json!({
                     "op": "effects",
-                    "effects": [{"manifest": m, "padding": true}],
+                    "effects": [{"manifest": m, "padding": true, "custom_ui": true}],
                     "errors": []
                 }));
             }
@@ -332,7 +368,20 @@ fn main() {
             Req::Image { .. } | Req::Params { .. } => {
                 log_line("unexpected image/params reply outside wait loop");
             }
-            Req::Destroy { .. } => {}
+            Req::UiDraw { size, flat, texts, .. } => {
+                let ops = build_cache_bar_ops(size, &flat, &texts);
+                host.send(json!({"op": "ui_draw", "ops": ops}));
+            }
+            Req::UiPixels { .. } => {
+                host.send(json!({"op": "ui_pixels", "rgba": serde_json::Value::Null}));
+            }
+            Req::UiEvent { event, flat, texts, .. } => {
+                let resp = host.handle_cache_bar_event(&event, &flat, &texts);
+                host.send(json!({"op": "ui_event", "response": resp}));
+            }
+            Req::Destroy { instance } => {
+                host.last_trigger.remove(&instance);
+            }
             Req::Ping => host.send(json!({"op": "pong"})),
             Req::Shutdown => break,
         }
@@ -463,13 +512,17 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
     let _ = std::fs::write(path, status.to_string());
 }
 
-        // Only allow full permanent pre-cache when user selected CustomPermanent mode and enabled Start.
+        // One-shot trigger from clicking the top "开始演算" button in `cache_bar`.
+        let trig_val = args
+            .texts
+            .get(manifest::TXT_PRECACHE_TRIGGER)
+            .cloned()
+            .unwrap_or_default();
+        let should_precache = !trig_val.trim().is_empty()
+            && self.last_trigger.get(&args.instance).map(String::as_str) != Some(trig_val.as_str());
         let mut progress_opt: Option<PrecacheProgress> = None;
-        if params.cache_mode == CacheMode::CustomPermanent
-            && params.precache_enable
-            && !params.clear_cache
-            && self.depth == 1
-        {
+        if should_precache && self.depth == 1 {
+            self.last_trigger.insert(args.instance, trig_val);
             let times = precache_times(args, params.precache_radius);
             let total = times.len() + 1; // include current frame
             let mut pg = PrecacheProgress {
@@ -604,5 +657,232 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
                 _ => {}
             }
         }
+    }
+}
+
+fn count_mct_files(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("mct"))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
+fn read_progress_summary(dir: &Path) -> (f32, String, bool) {
+    let status_path = dir.join("precache_status.json");
+    if let Ok(txt) = std::fs::read_to_string(&status_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+            let active = v.get("active").and_then(|x| x.as_bool()).unwrap_or(false);
+            let done = v.get("done").and_then(|x| x.as_u64()).unwrap_or(0);
+            let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+            let pct = if total > 0 {
+                (done as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let label = if active && total > 0 {
+                format!("演算中 {done}/{total} ({:.0}%)", pct * 100.0)
+            } else if total > 0 && done >= total {
+                let n = count_mct_files(dir);
+                format!("已完成 · 永久缓存 {n} 帧 (100%)")
+            } else {
+                let n = count_mct_files(dir);
+                format!("已缓存 {n} 帧")
+            };
+            return (pct, label, active);
+        }
+    }
+    let n = count_mct_files(dir);
+    let label = if n > 0 {
+        format!("已缓存 {n} 帧 · 点「开始演算」补全")
+    } else {
+        "未缓存 · 点「开始演算」建立永久缓存".to_string()
+    };
+    (0.0, label, false)
+}
+
+fn build_cache_bar_ops(size: [f32; 2], flat: &[f64], texts: &[String]) -> Vec<serde_json::Value> {
+    let w = size[0].max(160.0);
+    let h = size[1].max(56.0);
+    let params = manifest::parse_params(flat, texts);
+    let cache_dir = match params.cache_mode {
+        CacheMode::AutoCache => cache::resolve_cache_dir(""),
+        CacheMode::CustomPermanent => cache::resolve_cache_dir(&params.cache_dir),
+    };
+    let (frac, label, active) = read_progress_summary(&cache_dir);
+
+    let pad = 2.0f32;
+    let gap = 6.0f32;
+    let btn_h = 26.0f32;
+    let split = ((w - pad * 2.0 - gap) * 0.62).max(96.0);
+    let start_x0 = pad;
+    let start_x1 = pad + split;
+    let clear_x0 = start_x1 + gap;
+    let clear_x1 = w - pad;
+
+    let bar_y0 = btn_h + 9.0;
+    let bar_y1 = (h - 3.0).max(bar_y0 + 18.0);
+    let bar_w = (w - pad * 2.0).max(10.0);
+    let fill_w = (bar_w * frac).clamp(0.0, bar_w);
+
+    let start_fill = if active {
+        [0.16, 0.44, 0.72, 1.0]
+    } else {
+        [0.18, 0.52, 0.92, 1.0]
+    };
+    let fill_col = if active {
+        [0.20, 0.70, 0.98, 1.0]
+    } else if frac >= 0.999 {
+        [0.16, 0.78, 0.46, 1.0]
+    } else {
+        [0.22, 0.56, 0.86, 1.0]
+    };
+
+    let mut ops = vec![
+        // Start Pre-cache button
+        json!({
+            "kind": "rect",
+            "min": [start_x0, pad],
+            "max": [start_x1, pad + btn_h],
+            "fill": start_fill,
+            "stroke": [0.35, 0.68, 1.0, 0.7],
+            "stroke_width": 1.0,
+            "rounding": 5.0
+        }),
+        json!({
+            "kind": "text",
+            "at": [(start_x0 + start_x1) * 0.5, pad + btn_h * 0.5],
+            "text": if active { "演算中..." } else { "▶ 开始演算（永久缓存）" },
+            "size": 12.0,
+            "color": [1.0, 1.0, 1.0, 1.0],
+            "align": "center"
+        }),
+        // Clear Cache button
+        json!({
+            "kind": "rect",
+            "min": [clear_x0, pad],
+            "max": [clear_x1, pad + btn_h],
+            "fill": [0.24, 0.16, 0.18, 1.0],
+            "stroke": [0.68, 0.32, 0.36, 0.75],
+            "stroke_width": 1.0,
+            "rounding": 5.0
+        }),
+        json!({
+            "kind": "text",
+            "at": [(clear_x0 + clear_x1) * 0.5, pad + btn_h * 0.5],
+            "text": "释放缓存",
+            "size": 12.0,
+            "color": [0.98, 0.82, 0.84, 1.0],
+            "align": "center"
+        }),
+        // Progress bar track
+        json!({
+            "kind": "rect",
+            "min": [pad, bar_y0],
+            "max": [w - pad, bar_y1],
+            "fill": [0.10, 0.11, 0.13, 1.0],
+            "stroke": [0.26, 0.28, 0.32, 0.9],
+            "stroke_width": 1.0,
+            "rounding": 4.0
+        }),
+    ];
+
+    if fill_w > 1.5 {
+        ops.push(json!({
+            "kind": "rect",
+            "min": [pad, bar_y0],
+            "max": [pad + fill_w, bar_y1],
+            "fill": fill_col,
+            "rounding": 4.0
+        }));
+    }
+
+    ops.push(json!({
+        "kind": "text",
+        "at": [w * 0.5, (bar_y0 + bar_y1) * 0.5],
+        "text": label,
+        "size": 11.0,
+        "color": [0.94, 0.96, 0.98, 1.0],
+        "align": "center"
+    }));
+    ops
+}
+
+impl Host {
+    fn handle_cache_bar_event(
+        &mut self,
+        event: &serde_json::Value,
+        flat: &[f64],
+        texts: &[String],
+    ) -> serde_json::Value {
+        let kind = event.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let x = event.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0) as f32;
+        let y = event.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0) as f32;
+        let w = event.get("width").and_then(|v| v.as_f64()).unwrap_or(280.0).max(160.0) as f32;
+        let pad = 2.0f32;
+        let gap = 6.0f32;
+        let btn_h = 26.0f32;
+        let split = ((w - pad * 2.0 - gap) * 0.62).max(96.0);
+        let in_buttons = y >= pad && y <= pad + btn_h;
+        let in_start = in_buttons && x >= pad && x <= pad + split;
+        let in_clear = in_buttons && x >= pad + split + gap && x <= w - pad;
+
+        if kind == "hover" {
+            let cursor = if in_start || in_clear {
+                "pointer"
+            } else {
+                "default"
+            };
+            return json!({"cursor": cursor, "repaint": false});
+        }
+
+        if kind != "down" {
+            return json!({"repaint": false});
+        }
+
+        if in_start {
+            self.trigger_seq = self.trigger_seq.wrapping_add(1);
+            let nonce = format!("run-{}", self.trigger_seq);
+            return json!({
+                "setParams": [
+                    {"id": "cache_mode", "value": 1},
+                    {"id": "precache_trigger", "value": nonce}
+                ],
+                "cursor": "pointer",
+                "repaint": true
+            });
+        }
+
+        if in_clear {
+            let params = manifest::parse_params(flat, texts);
+            let cache_dir = match params.cache_mode {
+                CacheMode::AutoCache => cache::resolve_cache_dir(""),
+                CacheMode::CustomPermanent => cache::resolve_cache_dir(&params.cache_dir),
+            };
+            let stats = cache::clear_all(&cache_dir);
+            let _ = std::fs::remove_file(cache_dir.join("precache_status.json"));
+            log_line(&format!(
+                "button clear cache: removed {} files ({} bytes) from {}",
+                stats.files,
+                stats.bytes,
+                cache_dir.display()
+            ));
+            return json!({
+                "setParams": [
+                    {"id": "precache_trigger", "value": ""}
+                ],
+                "cursor": "pointer",
+                "repaint": true
+            });
+        }
+
+        json!({"repaint": false})
     }
 }
