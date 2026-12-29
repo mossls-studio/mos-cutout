@@ -476,6 +476,13 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
                 inferred: usize::from(src == CacheSource::Fresh),
             };
             write_progress_json(&cache_dir, &pg, true);
+            self.send(json!({
+                "op": "progress",
+                "instance": args.instance,
+                "done": pg.done,
+                "total": pg.total,
+                "message": format!("AI 预缓存中 ({}/{})", pg.done, pg.total)
+            }));
             log_line(&format!(
                 "precache started: {total} frames around t={:.3} -> {}",
                 args.time,
@@ -496,6 +503,13 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
                 }
                 pg.done += 1;
                 write_progress_json(&cache_dir, &pg, pg.done < pg.total);
+                self.send(json!({
+                    "op": "progress",
+                    "instance": args.instance,
+                    "done": pg.done,
+                    "total": pg.total,
+                    "message": format!("AI 预缓存中 ({}/{} · 命中 {} / 新算 {})", pg.done, pg.total, pg.hits, pg.inferred)
+                }));
             }
             write_progress_json(&cache_dir, &pg, false);
             log_line(&format!(
@@ -505,7 +519,9 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
             progress_opt = Some(pg);
         }
 
-        let out_px = engine::compose(&src_px, &matte, w, h, &params, src, progress_opt.as_ref());
+        // Keep image clean now that EffectCraft supports native `op: "progress"` notifications.
+        let _ = progress_opt;
+        let out_px = engine::compose(&src_px, &matte, w, h, &params, src, None);
         self.write_image(&args.frame, &out_px)?;
         log_line(&format!(
             "render {}x{} model={} cache={:?} in {} ms",

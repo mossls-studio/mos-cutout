@@ -189,12 +189,16 @@ def main():
             "frame_range": [0.0, 2.0 / 30.0],
         })
         asked = 0
+        progress_msgs = []
         while True:
             msg = recv(p2)
             if msg["op"] == "input_at":
                 asked += 1
                 off = frame_bytes if asked == 1 else frame_bytes * 2
                 send(p2, {"op": "image", "image": {"offset": off, "width": w, "height": h, "origin": [0, 0], "scale": 1.0}})
+            elif msg["op"] == "progress":
+                progress_msgs.append(msg)
+                assert msg["instance"] == 3 and msg["total"] == 3
             elif msg["op"] == "done":
                 break
             else:
@@ -202,11 +206,13 @@ def main():
         mct_files = sorted(f for f in os.listdir(cache_dir) if f.endswith(".mct"))
         status_path = os.path.join(cache_dir, "precache_status.json")
         assert asked == 2, f"expected 2 input_at requests, got {asked}"
+        assert len(progress_msgs) == 3, f"expected 3 progress messages, got {len(progress_msgs)}"
+        assert progress_msgs[-1]["done"] == 3
         assert len(mct_files) == 3, f"expected 3 cached frames, got {len(mct_files)}"
         assert os.path.isfile(status_path), "expected precache_status.json"
         st = json.load(open(status_path))
         assert st["done"] == 3 and st["total"] == 3 and st["percent"] == 100.0
-        print(f"[OK] PreCache toggle scanned {asked} neighbors -> {len(mct_files)} .mct files, progress={st['percent']}%")
+        print(f"[OK] PreCache toggle emitted {len(progress_msgs)} native progress msgs -> {len(mct_files)} .mct files, {st['percent']}%")
 
         # 5. Manual release (ClearAll)
         send(p2, {
