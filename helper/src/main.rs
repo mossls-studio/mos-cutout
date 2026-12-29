@@ -258,8 +258,9 @@ fn main() {
                         host.send(json!({
                             "op": "hello",
                             "version": PROTOCOL_VERSION,
-                            "name": "effectcraft-helper-mos-cutout",
-                            "helperVersion": HELPER_VERSION,
+                            "name": lang::effect_name(),
+                            "helper_version": HELPER_VERSION,
+                            "loads": []
                         }));
                     }
                     Err(e) => {
@@ -275,11 +276,16 @@ fn main() {
                 lang::localize_manifest(&mut m);
                 host.send(json!({
                     "op": "effects",
-                    "effects": [m],
+                    "effects": [{"manifest": m, "padding": true}],
+                    "errors": []
                 }));
             }
             Req::Load { .. } => {
-                host.send(json!({"op": "ok"}));
+                host.send(json!({
+                    "op": "effects",
+                    "effects": [],
+                    "errors": ["this helper does not load files"]
+                }));
             }
             Req::Padding { flat, scale, .. } => {
                 host.send(json!({

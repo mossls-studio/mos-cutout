@@ -115,8 +115,9 @@ def main():
         p1 = start_helper(frames_path)
         send(p1, {"op": "describe"})
         desc = recv(p1)
-        assert desc["op"] == "effects" and desc["effects"][0]["id"] == "mos.cutout"
-        print("[OK] describe:", desc["effects"][0]["name"], desc["effects"][0]["version"])
+        m = desc["effects"][0]["manifest"]
+        assert desc["op"] == "effects" and m["id"] == "mos.cutout"
+        print("[OK] describe:", m["name"], m["version"])
 
         # 2. First render (populates permanent disk cache)
         send(p1, {
