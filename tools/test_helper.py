@@ -55,29 +55,30 @@ def recv(proc):
             return json.loads(s[len(MAGIC):])
 
 
-def default_flat(cache_mode=0, precache_enable=0, output_mode=0, precache_radius=3, cutout_mode=0):
+def default_flat(cache_mode=1, precache_enable=0, clear_cache=0, output_mode=0, precache_radius=3, cutout_mode=0):
     return [
-        float(cutout_mode), # 0: cutout_mode (0=ChromaScreen, 1=NormalVideo)
-        0.0,                # 1: model_preset (Auto)
-        float(cache_mode),  # 2: cache_mode (0=Normal, 1=ReadOnly, 2=ClearAll)
-        float(precache_enable), # 3: precache_enable checkbox
-        float(precache_radius), # 4: precache_radius
-        6.0,                # 5: edge_band
-        90.0,               # 6: edge_key_strength
-        1.0,                # 7: hole_punch
-        0.68,               # 8: hole_threshold
-        1.0,                # 9: lock_interior
-        0.0,                # 10: edge_shift
-        0.5,                # 11: edge_feather
-        0.04,               # 12: black_clip
-        0.85,               # 13: white_clip
-        1.0,                # 14: gamma
-        0.0,                # 15: invert_matte
-        0.0,                # 16: despill_mode (Auto)
-        90.0,               # 17: despill_strength
-        0.0, 1.0, 0.0, 1.0, # 18..21: bg_color RGBA
-        float(output_mode), # 22: output_mode
-        100.0,              # 23: mix
+        float(precache_enable), # 0: precache_enable (TOP!)
+        float(cache_mode),      # 1: cache_mode (0=AutoCache, 1=CustomPermanent)
+        float(precache_radius), # 2: precache_radius
+        float(clear_cache),     # 3: clear_cache
+        float(cutout_mode),     # 4: cutout_mode (0=ChromaScreen, 1=NormalVideo)
+        0.0,                    # 5: model_preset (Auto)
+        6.0,                    # 6: edge_band
+        90.0,                   # 7: edge_key_strength
+        1.0,                    # 8: hole_punch
+        0.68,                   # 9: hole_threshold
+        1.0,                    # 10: lock_interior
+        0.0,                    # 11: edge_shift
+        0.5,                    # 12: edge_feather
+        0.04,                   # 13: black_clip
+        0.85,                   # 14: white_clip
+        1.0,                    # 15: gamma
+        0.0,                    # 16: invert_matte
+        0.0,                    # 17: despill_mode (Auto)
+        90.0,                   # 18: despill_strength
+        0.0, 1.0, 0.0, 1.0,     # 19..22: bg_color RGBA
+        float(output_mode),     # 23: output_mode
+        100.0,                  # 24: mix
     ]
 
 
@@ -134,8 +135,8 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=0, output_mode=4),
-            "texts": ["", cache_dir],
+            "flat": default_flat(cache_mode=1, output_mode=4),
+            "texts": [cache_dir, ""],
             "frame_rate": 30.0,
         })
         rep = recv(p1)
@@ -158,8 +159,8 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=1, output_mode=4), # ReadOnly + CacheStatus badge
-            "texts": ["", cache_dir],
+            "flat": default_flat(cache_mode=1, output_mode=4), # CustomPermanent -> DiskHit badge
+            "texts": [cache_dir, ""],
             "frame_rate": 30.0,
         })
         rep = recv(p2)
@@ -183,8 +184,8 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=0, precache_enable=1, output_mode=0),
-            "texts": ["", cache_dir],
+            "flat": default_flat(cache_mode=1, precache_enable=1, output_mode=0),
+            "texts": [cache_dir, ""],
             "frame_rate": 30.0,
             "frame_range": [0.0, 2.0 / 30.0],
         })
@@ -222,8 +223,8 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=2, output_mode=4),
-            "texts": ["", cache_dir],
+            "flat": default_flat(cache_mode=1, clear_cache=1, output_mode=4),
+            "texts": [cache_dir, ""],
             "frame_rate": 30.0,
         })
         rep = recv(p2)

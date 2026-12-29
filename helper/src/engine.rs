@@ -28,9 +28,8 @@ pub enum ModelPreset {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheMode {
-    Normal,
-    ReadOnly,
-    ClearAll,
+    AutoCache,
+    CustomPermanent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +65,7 @@ pub struct Params {
     pub model_path: String,
     pub cache_mode: CacheMode,
     pub precache_enable: bool,
+    pub clear_cache: bool,
     pub cache_dir: String,
     pub precache_radius: usize,
     pub edge_band: f32,
@@ -92,8 +92,9 @@ impl Default for Params {
             cutout_mode: CutoutMode::ChromaScreen,
             model_preset: ModelPreset::Auto,
             model_path: String::new(),
-            cache_mode: CacheMode::Normal,
+            cache_mode: CacheMode::AutoCache,
             precache_enable: false,
+            clear_cache: false,
             cache_dir: String::new(),
             precache_radius: 120,
             edge_band: 6.0,

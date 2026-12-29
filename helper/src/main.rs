@@ -142,8 +142,8 @@ fn compute_matte(
     let fhash = cache::frame_content_hash(pixels, w, h);
     let key = cache::build_cache_key(fhash, w, h, model_id, model_size);
 
-    // ClearAll mode wipes everything first, then returns blank matte with Cleared badge.
-    if params.cache_mode == CacheMode::ClearAll {
+    // Clear cache when the manual release toggle is turned on.
+    if params.clear_cache {
         let stats = cache::clear_all(cache_dir);
         log_line(&format!(
             "manual cache release: removed {} files ({} bytes) from {}",
@@ -156,10 +156,6 @@ fn compute_matte(
 
     if let Some((cached, src)) = cache::get_cached(cache_dir, &key) {
         return (cached, src);
-    }
-
-    if params.cache_mode == CacheMode::ReadOnly {
-        return (vec![1.0f32; w.saturating_mul(h)], CacheSource::MissReadOnly);
     }
 
     match onnx_cutout::infer_onnx(pixels, w, h, params.model_preset, &params.model_path) {
@@ -436,7 +432,10 @@ impl Host {
         let started = Instant::now();
         let (w, h, _) = Self::validate_image_ref(&args.frame)?;
         let params = manifest::parse_params(&args.flat, &args.texts);
-        let cache_dir = cache::resolve_cache_dir(&params.cache_dir);
+        let cache_dir = match params.cache_mode {
+            CacheMode::AutoCache => cache::resolve_cache_dir(""),
+            CacheMode::CustomPermanent => cache::resolve_cache_dir(&params.cache_dir),
+        };
         let (model_id, model_size) =
             onnx_cutout::model_identity(params.model_preset, &params.model_path);
 
@@ -464,9 +463,13 @@ fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
     let _ = std::fs::write(path, status.to_string());
 }
 
-        // One-click manual pre-inference toggle: scan all frames via `input_at` and persist into permanent disk cache.
+        // Only allow full permanent pre-cache when user selected CustomPermanent mode and enabled Start.
         let mut progress_opt: Option<PrecacheProgress> = None;
-        if params.precache_enable && params.cache_mode == CacheMode::Normal && self.depth == 1 {
+        if params.cache_mode == CacheMode::CustomPermanent
+            && params.precache_enable
+            && !params.clear_cache
+            && self.depth == 1
+        {
             let times = precache_times(args, params.precache_radius);
             let total = times.len() + 1; // include current frame
             let mut pg = PrecacheProgress {
