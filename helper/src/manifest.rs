@@ -7,7 +7,7 @@ use crate::engine::{CacheMode, DespillMode, ModelPreset, OutputMode, Params};
 use serde_json::{json, Value};
 
 pub const EFFECT_ID: &str = "mos.cutout";
-pub const HELPER_VERSION: &str = "1.1.0";
+pub const HELPER_VERSION: &str = "1.2.0";
 
 // Flat parameter indices (must match `manifest()` declaration order).
 // Note: `text` params occupy 0 flat slots and live in `texts[]`.
@@ -19,24 +19,26 @@ pub const IDX_CACHE_MODE: usize = 1;
 pub const IDX_PRECACHE_RADIUS: usize = 2;
 pub const IDX_EDGE_BAND: usize = 3;
 pub const IDX_EDGE_KEY_STRENGTH: usize = 4;
-pub const IDX_EDGE_SHIFT: usize = 5;
-pub const IDX_EDGE_FEATHER: usize = 6;
-pub const IDX_BLACK_CLIP: usize = 7;
-pub const IDX_WHITE_CLIP: usize = 8;
-pub const IDX_GAMMA: usize = 9;
-pub const IDX_INVERT_MATTE: usize = 10;
-pub const IDX_DESPILL_MODE: usize = 11;
-pub const IDX_DESPILL_STRENGTH: usize = 12;
-pub const IDX_BG_COLOR_R: usize = 13;
-pub const IDX_BG_COLOR_G: usize = 14;
-pub const IDX_BG_COLOR_B: usize = 15;
+pub const IDX_HOLE_PUNCH: usize = 5;
+pub const IDX_HOLE_THRESHOLD: usize = 6;
+pub const IDX_EDGE_SHIFT: usize = 7;
+pub const IDX_EDGE_FEATHER: usize = 8;
+pub const IDX_BLACK_CLIP: usize = 9;
+pub const IDX_WHITE_CLIP: usize = 10;
+pub const IDX_GAMMA: usize = 11;
+pub const IDX_INVERT_MATTE: usize = 12;
+pub const IDX_DESPILL_MODE: usize = 13;
+pub const IDX_DESPILL_STRENGTH: usize = 14;
+pub const IDX_BG_COLOR_R: usize = 15;
+pub const IDX_BG_COLOR_G: usize = 16;
+pub const IDX_BG_COLOR_B: usize = 17;
 #[allow(dead_code)]
-pub const IDX_BG_COLOR_A: usize = 16;
-pub const IDX_OUTPUT_MODE: usize = 17;
-pub const IDX_MIX: usize = 18;
+pub const IDX_BG_COLOR_A: usize = 18;
+pub const IDX_OUTPUT_MODE: usize = 19;
+pub const IDX_MIX: usize = 20;
 
 #[cfg(test)]
-pub const FLAT_LEN: usize = 19;
+pub const FLAT_LEN: usize = 21;
 
 pub fn manifest() -> Value {
     json!({
@@ -124,6 +126,25 @@ pub fn manifest() -> Value {
                 "sliderMin": 0.0,
                 "sliderMax": 100.0,
                 "decimals": 1
+            },
+            {
+                "id": "hole_punch",
+                "name": "自动挖除内部背景洞/缝隙",
+                "group": "内外边界精修 (实时)",
+                "type": "checkbox",
+                "default": true
+            },
+            {
+                "id": "hole_threshold",
+                "name": "挖洞纯度阈值 (越高越保守)",
+                "group": "内外边界精修 (实时)",
+                "type": "slider",
+                "default": 0.68,
+                "min": 0.35,
+                "max": 0.98,
+                "sliderMin": 0.45,
+                "sliderMax": 0.90,
+                "decimals": 2
             },
             {
                 "id": "edge_shift",
@@ -311,6 +332,8 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
         precache_radius: i_at(flat, IDX_PRECACHE_RADIUS, 120).clamp(1, 600) as usize,
         edge_band: f_at(flat, IDX_EDGE_BAND, 6.0).clamp(0.0, 20.0) as f32,
         edge_key_strength: f_at(flat, IDX_EDGE_KEY_STRENGTH, 90.0).clamp(0.0, 100.0) as f32,
+        hole_punch: b_at(flat, IDX_HOLE_PUNCH, true),
+        hole_threshold: f_at(flat, IDX_HOLE_THRESHOLD, 0.68).clamp(0.35, 0.98) as f32,
         edge_shift: f_at(flat, IDX_EDGE_SHIFT, 0.0).clamp(-12.0, 12.0) as f32,
         edge_feather: f_at(flat, IDX_EDGE_FEATHER, 0.5).clamp(0.0, 12.0) as f32,
         black_clip: f_at(flat, IDX_BLACK_CLIP, 0.03).clamp(0.0, 0.95) as f32,

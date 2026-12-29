@@ -55,6 +55,8 @@ pub struct Params {
     pub precache_radius: usize,
     pub edge_band: f32,
     pub edge_key_strength: f32,
+    pub hole_punch: bool,
+    pub hole_threshold: f32,
     pub edge_shift: f32,
     pub edge_feather: f32,
     pub black_clip: f32,
@@ -78,6 +80,8 @@ impl Default for Params {
             precache_radius: 120,
             edge_band: 6.0,
             edge_key_strength: 90.0,
+            hole_punch: true,
+            hole_threshold: 0.68,
             edge_shift: 0.0,
             edge_feather: 0.5,
             black_clip: 0.03,
@@ -372,14 +376,50 @@ fn hybrid_edge_key(
         return (ai_raw.to_vec(), vec![0.0f32; n]);
     }
 
-    let inner = morph_separable(ai_raw, w, h, band_r, false);
-    let outer = morph_separable(ai_raw, w, h, band_r, true);
+    // Step 1: Punch out high-confidence pure chroma-screen holes/gaps that AI left inside
+    // (e.g. narrow neck/hair gaps or enclosed cloak holes touching the frame edge).
+    // Because we require strict match to the sampled screen color, non-screen subject pixels
+    // (even cyan/white/light-tinted clothes or hair) are never touched.
+    let mut ai_clean = ai_raw.to_vec();
+    if p.hole_punch && matches!(bg.kind, BgKind::Green | BgKind::Blue) {
+        let thr = p.hole_threshold.clamp(0.35, 0.98);
+        let bg_ex = bg.strength.max(0.20);
+        for i in 0..n {
+            if ai_clean[i] <= 0.02 {
+                continue;
+            }
+            let o = i * 4;
+            let sa = src_pixels.get(o + 3).copied().unwrap_or(0.0);
+            if sa <= 1e-4 {
+                continue;
+            }
+            let inv = 1.0 / sa;
+            let r = (src_pixels[o] * inv).clamp(0.0, 1.0);
+            let g = (src_pixels[o + 1] * inv).clamp(0.0, 1.0);
+            let b = (src_pixels[o + 2] * inv).clamp(0.0, 1.0);
+            let excess = match bg.kind {
+                BgKind::Green => g - r.max(b),
+                BgKind::Blue => b - r.max(g),
+                BgKind::Generic => 0.0,
+            };
+            let ratio = excess / bg_ex;
+            if ratio >= thr {
+                ai_clean[i] = 0.0;
+            } else if ratio >= thr - 0.14 {
+                let t = (ratio - (thr - 0.14)) / 0.14;
+                ai_clean[i] *= (1.0 - t).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let inner = morph_separable(&ai_clean, w, h, band_r, false);
+    let outer = morph_separable(&ai_clean, w, h, band_r, true);
 
     let mut out_matte = vec![0.0f32; n];
     let mut band_mask = vec![0.0f32; n];
 
     for i in 0..n {
-        let ai = ai_raw.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let ai = ai_clean[i].clamp(0.0, 1.0);
         // Solid interior (locked to AI) or pure exterior (locked to AI).
         if inner[i] > 0.92 {
             out_matte[i] = 1.0;
@@ -611,6 +651,7 @@ mod tests {
         let p = Params {
             edge_band: 4.0,
             edge_key_strength: 100.0,
+            hole_punch: false,
             edge_feather: 0.0,
             despill_mode: DespillMode::Auto,
             despill_strength: 100.0,
@@ -624,5 +665,49 @@ mod tests {
         // Sloppy green halo pixel (9,20) MUST be keyed cleanly to ~0 alpha!
         let halo = (20 * w + 9) * 4;
         assert!(out[halo + 3] < 0.08, "green halo should be removed, got {}", out[halo + 3]);
+    }
+
+    #[test]
+    fn hole_punch_clears_enclosed_screen_gap_but_keeps_tinted_subject() {
+        let w = 40;
+        let h = 40;
+        let mut src = vec![0.0f32; w * h * 4];
+        let mut raw = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let in_subject = (8..32).contains(&x) && (8..32).contains(&y);
+                let in_hole = (18..22).contains(&x) && (18..22).contains(&y);
+                if in_subject && !in_hole {
+                    // Cyan-tinted anime hair/cloak (must stay 100% opaque!).
+                    src[i * 4] = 0.25;
+                    src[i * 4 + 1] = 0.52;
+                    src[i * 4 + 2] = 0.58;
+                    src[i * 4 + 3] = 1.0;
+                    raw[i] = 1.0;
+                } else {
+                    // Solid green screen (both exterior AND enclosed hole falsely marked 1.0 by AI).
+                    src[i * 4] = 0.04;
+                    src[i * 4 + 1] = 0.85;
+                    src[i * 4 + 2] = 0.08;
+                    src[i * 4 + 3] = 1.0;
+                    if in_hole {
+                        raw[i] = 1.0;
+                    }
+                }
+            }
+        }
+        let p = Params {
+            hole_punch: true,
+            hole_threshold: 0.68,
+            edge_band: 4.0,
+            edge_feather: 0.0,
+            ..Params::default()
+        };
+        let out = compose(&src, &raw, w, h, &p, CacheSource::Fresh);
+        let hole_c = (20 * w + 20) * 4;
+        assert!(out[hole_c + 3] < 0.05, "enclosed green hole must be punched out, got {}", out[hole_c + 3]);
+        let hair_c = (12 * w + 12) * 4;
+        assert!((out[hair_c + 3] - 1.0).abs() < 1e-3, "cyan hair must remain opaque");
     }
 }

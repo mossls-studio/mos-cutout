@@ -62,17 +62,19 @@ def default_flat(cache_mode=0, output_mode=0, precache_radius=3):
         float(precache_radius), # 2: precache_radius
         6.0,              # 3: edge_band
         90.0,             # 4: edge_key_strength
-        0.0,              # 5: edge_shift
-        0.5,              # 6: edge_feather
-        0.03,             # 7: black_clip
-        0.97,             # 8: white_clip
-        1.0,              # 9: gamma
-        0.0,              # 10: invert_matte
-        0.0,              # 11: despill_mode (Auto)
-        90.0,             # 12: despill_strength
-        0.0, 1.0, 0.0, 1.0, # 13..16: bg_color RGBA
-        float(output_mode), # 17: output_mode
-        100.0,            # 18: mix
+        1.0,              # 5: hole_punch
+        0.68,             # 6: hole_threshold
+        0.0,              # 7: edge_shift
+        0.5,              # 8: edge_feather
+        0.03,             # 9: black_clip
+        0.97,             # 10: white_clip
+        1.0,              # 11: gamma
+        0.0,              # 12: invert_matte
+        0.0,              # 13: despill_mode (Auto)
+        90.0,             # 14: despill_strength
+        0.0, 1.0, 0.0, 1.0, # 15..18: bg_color RGBA
+        float(output_mode), # 19: output_mode
+        100.0,            # 20: mix
     ]
 
 
