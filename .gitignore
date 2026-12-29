@@ -1,0 +1,17 @@
+# Build artifacts
+helper/target/
+dist/*
+!dist/.gitkeep
+
+# Local AI model weights (large binaries, auto-discovered at runtime)
+models/*.onnx
+models/*.pth
+models/*.bin
+!models/.gitkeep
+
+# Local cache & scratch
+__pycache__/
+*.pyc
+*.mct
+*.tmp
+.DS_Store

@@ -1,0 +1,38 @@
+{
+  "name": {
+    "zh": "mos_抠像",
+    "en": "mos_cutout"
+  },
+  "category": {
+    "zh": "MOS 视效",
+    "en": "MOS VFX"
+  },
+  "description": {
+    "zh": "纯色/简单背景 AI 语义自动抠像插件（防串色，不吃同色相连主体）：支持 BiRefNet-lite / IS-Net Anime / U2Netp / 自定义 ONNX，内置 RLE 永久磁盘缓存，支持一键全面推理预缓存整段与手动释放缓存，边缘收缩/羽化/裁剪/去溢色全部实时吃缓存。",
+    "en": "AI semantic cutout for solid/simple backgrounds (prevents color bleeding into touching same-color regions). Supports BiRefNet-lite / IS-Net Anime / U2Netp / custom ONNX with permanent RLE disk cache, one-click full pre-inference, manual cache release, and real-time cached edge refinement & despill."
+  },
+  "groups": {
+    "抠像引擎": "Cutout Engine",
+    "永久缓存": "Permanent Cache",
+    "边缘精修 (实时)": "Edge Refine (Live)",
+    "去溢色与预览": "Despill & Preview"
+  },
+  "params": {
+    "model_preset": "AI Model",
+    "model_path": "Custom ONNX Model Path",
+    "cache_mode": "Permanent Cache Mode",
+    "cache_dir": "Cache Directory (blank=auto)",
+    "precache_radius": "Fallback Pre-cache Radius (frames)",
+    "edge_shift": "Edge Shrink/Expand (px)",
+    "edge_feather": "Edge Feather (px)",
+    "black_clip": "Black Clip",
+    "white_clip": "White Clip",
+    "gamma": "Matte Gamma",
+    "invert_matte": "Invert Matte",
+    "despill_mode": "Edge Despill",
+    "despill_strength": "Despill Strength %",
+    "bg_color": "BG / Preview Color",
+    "output_mode": "Output Mode",
+    "mix": "Mix %"
+  }
+}
