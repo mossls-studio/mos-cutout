@@ -18,15 +18,18 @@
     "去溢色与预览": "Despill & Preview"
   },
   "params": {
+    "cutout_mode": "Cutout Mode",
     "model_preset": "AI Model",
     "model_path": "Custom ONNX Model Path",
     "cache_mode": "Permanent Cache Mode",
+    "precache_enable": "Pre-cache All Frames (Manual Switch)",
     "cache_dir": "Cache Directory (blank=auto)",
     "precache_radius": "Fallback Pre-cache Radius (frames)",
     "edge_band": "Boundary Keying Band (px)",
     "edge_key_strength": "Boundary Unmix Strength %",
     "hole_punch": "Auto-Punch Interior Screen Holes",
     "hole_threshold": "Hole Purity Threshold",
+    "lock_interior": "Lock Solid Interior (White-Clip Guard)",
     "edge_shift": "Edge Shrink/Expand (px)",
     "edge_feather": "Edge Feather (px)",
     "black_clip": "Black Clip",

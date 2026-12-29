@@ -13,7 +13,7 @@ mod manifest;
 mod onnx_cutout;
 
 use cache::CacheSource;
-use engine::{CacheMode, Params};
+use engine::{CacheMode, Params, PrecacheProgress};
 use manifest::{EFFECT_ID, HELPER_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -445,15 +445,39 @@ impl Host {
         // Compute current frame first.
         let (matte, src) = compute_matte(&src_px, w, h, &params, &cache_dir, &model_id, model_size);
 
-        // One-click full pre-inference: scan all frames via `input_at` and persist into permanent disk cache.
-        if params.cache_mode == CacheMode::PreCacheAll && self.depth == 1 {
+fn write_progress_json(cache_dir: &Path, pg: &PrecacheProgress, active: bool) {
+    let _ = std::fs::create_dir_all(cache_dir);
+    let pct = if pg.total > 0 {
+        (pg.done as f64 / pg.total as f64 * 100.0).clamp(0.0, 100.0)
+    } else {
+        100.0
+    };
+    let status = json!({
+        "active": active,
+        "done": pg.done,
+        "total": pg.total,
+        "percent": (pct * 10.0).round() / 10.0,
+        "cached_hits": pg.hits,
+        "newly_inferred": pg.inferred,
+    });
+    let path = cache_dir.join("precache_status.json");
+    let _ = std::fs::write(path, status.to_string());
+}
+
+        // One-click manual pre-inference toggle: scan all frames via `input_at` and persist into permanent disk cache.
+        let mut progress_opt: Option<PrecacheProgress> = None;
+        if params.precache_enable && params.cache_mode == CacheMode::Normal && self.depth == 1 {
             let times = precache_times(args, params.precache_radius);
-            let mut hits = 0usize;
-            let mut inferred = 0usize;
-            let mut missed = 0usize;
+            let total = times.len() + 1; // include current frame
+            let mut pg = PrecacheProgress {
+                done: 1,
+                total,
+                hits: usize::from(matches!(src, CacheSource::MemHit | CacheSource::DiskHit)),
+                inferred: usize::from(src == CacheSource::Fresh),
+            };
+            write_progress_json(&cache_dir, &pg, true);
             log_line(&format!(
-                "precache started: {} frames around t={:.3} -> {}",
-                times.len(),
+                "precache started: {total} frames around t={:.3} -> {}",
                 args.time,
                 cache_dir.display()
             ));
@@ -465,20 +489,23 @@ impl Host {
                     let (_, nsrc) =
                         compute_matte(&nb_px, nw, nh, &params, &cache_dir, &model_id, model_size);
                     match nsrc {
-                        CacheSource::MemHit | CacheSource::DiskHit => hits += 1,
-                        CacheSource::Fresh => inferred += 1,
-                        _ => missed += 1,
+                        CacheSource::MemHit | CacheSource::DiskHit => pg.hits += 1,
+                        CacheSource::Fresh => pg.inferred += 1,
+                        _ => {}
                     }
-                } else {
-                    missed += 1;
                 }
+                pg.done += 1;
+                write_progress_json(&cache_dir, &pg, pg.done < pg.total);
             }
+            write_progress_json(&cache_dir, &pg, false);
             log_line(&format!(
-                "precache finished: cached_hits={hits}, newly_inferred={inferred}, skipped={missed}"
+                "precache finished: {}/{} (hits={}, newly_inferred={})",
+                pg.done, pg.total, pg.hits, pg.inferred
             ));
+            progress_opt = Some(pg);
         }
 
-        let out_px = engine::compose(&src_px, &matte, w, h, &params, src);
+        let out_px = engine::compose(&src_px, &matte, w, h, &params, src, progress_opt.as_ref());
         self.write_image(&args.frame, &out_px)?;
         log_line(&format!(
             "render {}x{} model={} cache={:?} in {} ms",

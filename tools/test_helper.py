@@ -55,26 +55,29 @@ def recv(proc):
             return json.loads(s[len(MAGIC):])
 
 
-def default_flat(cache_mode=0, output_mode=0, precache_radius=3):
+def default_flat(cache_mode=0, precache_enable=0, output_mode=0, precache_radius=3, cutout_mode=0):
     return [
-        0.0,              # 0: model_preset (Auto)
-        float(cache_mode),# 1: cache_mode
-        float(precache_radius), # 2: precache_radius
-        6.0,              # 3: edge_band
-        90.0,             # 4: edge_key_strength
-        1.0,              # 5: hole_punch
-        0.68,             # 6: hole_threshold
-        0.0,              # 7: edge_shift
-        0.5,              # 8: edge_feather
-        0.03,             # 9: black_clip
-        0.97,             # 10: white_clip
-        1.0,              # 11: gamma
-        0.0,              # 12: invert_matte
-        0.0,              # 13: despill_mode (Auto)
-        90.0,             # 14: despill_strength
-        0.0, 1.0, 0.0, 1.0, # 15..18: bg_color RGBA
-        float(output_mode), # 19: output_mode
-        100.0,            # 20: mix
+        float(cutout_mode), # 0: cutout_mode (0=ChromaScreen, 1=NormalVideo)
+        0.0,                # 1: model_preset (Auto)
+        float(cache_mode),  # 2: cache_mode (0=Normal, 1=ReadOnly, 2=ClearAll)
+        float(precache_enable), # 3: precache_enable checkbox
+        float(precache_radius), # 4: precache_radius
+        6.0,                # 5: edge_band
+        90.0,               # 6: edge_key_strength
+        1.0,                # 7: hole_punch
+        0.68,               # 8: hole_threshold
+        1.0,                # 9: lock_interior
+        0.0,                # 10: edge_shift
+        0.5,                # 11: edge_feather
+        0.04,               # 12: black_clip
+        0.85,               # 13: white_clip
+        1.0,                # 14: gamma
+        0.0,                # 15: invert_matte
+        0.0,                # 16: despill_mode (Auto)
+        90.0,               # 17: despill_strength
+        0.0, 1.0, 0.0, 1.0, # 18..21: bg_color RGBA
+        float(output_mode), # 22: output_mode
+        100.0,              # 23: mix
     ]
 
 
@@ -155,7 +158,7 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=2, output_mode=4), # ReadOnly + CacheStatus badge
+            "flat": default_flat(cache_mode=1, output_mode=4), # ReadOnly + CacheStatus badge
             "texts": ["", cache_dir],
             "frame_rate": 30.0,
         })
@@ -169,7 +172,7 @@ def main():
         assert bg > 0.7 and bb > 0.9 and br < 0.3, f"expected cyan DiskHit badge, got {(br, bg, bb, ba)}"
         print(f"[OK] fresh process hit permanent disk cache (badge RGB=({br:.2f}, {bg:.2f}, {bb:.2f}))")
 
-        # 4. One-click PreCacheAll via input_at (f0 already cached, f1 & f2 requested)
+        # 4. One-click PreCache toggle via input_at + progress HUD & status JSON
         with open(frames_path, "r+b") as fh:
             fh.seek(0)
             fh.write(f0)
@@ -180,7 +183,7 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=1, output_mode=0),
+            "flat": default_flat(cache_mode=0, precache_enable=1, output_mode=0),
             "texts": ["", cache_dir],
             "frame_rate": 30.0,
             "frame_range": [0.0, 2.0 / 30.0],
@@ -197,9 +200,13 @@ def main():
             else:
                 raise AssertionError(f"unexpected msg: {msg}")
         mct_files = sorted(f for f in os.listdir(cache_dir) if f.endswith(".mct"))
+        status_path = os.path.join(cache_dir, "precache_status.json")
         assert asked == 2, f"expected 2 input_at requests, got {asked}"
         assert len(mct_files) == 3, f"expected 3 cached frames, got {len(mct_files)}"
-        print(f"[OK] PreCacheAll scanned {asked} neighbor frames -> {len(mct_files)} total .mct files")
+        assert os.path.isfile(status_path), "expected precache_status.json"
+        st = json.load(open(status_path))
+        assert st["done"] == 3 and st["total"] == 3 and st["percent"] == 100.0
+        print(f"[OK] PreCache toggle scanned {asked} neighbors -> {len(mct_files)} .mct files, progress={st['percent']}%")
 
         # 5. Manual release (ClearAll)
         send(p2, {
@@ -209,7 +216,7 @@ def main():
             "time": 0.0,
             "frame": {"offset": 0, "width": w, "height": h, "origin": [0, 0], "scale": 1.0},
             "layer_size": [w, h],
-            "flat": default_flat(cache_mode=3, output_mode=4),
+            "flat": default_flat(cache_mode=2, output_mode=4),
             "texts": ["", cache_dir],
             "frame_rate": 30.0,
         })

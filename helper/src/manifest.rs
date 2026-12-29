@@ -3,42 +3,45 @@
 
 //! EffectCraft API 2 manifest and flat-parameter decoding for `mos.cutout`.
 
-use crate::engine::{CacheMode, DespillMode, ModelPreset, OutputMode, Params};
+use crate::engine::{CacheMode, CutoutMode, DespillMode, ModelPreset, OutputMode, Params};
 use serde_json::{json, Value};
 
 pub const EFFECT_ID: &str = "mos.cutout";
-pub const HELPER_VERSION: &str = "1.2.0";
+pub const HELPER_VERSION: &str = "1.3.0";
 
 // Flat parameter indices (must match `manifest()` declaration order).
-// Note: `text` params occupy 0 flat slots and live in `texts[]`.
+// `text` params occupy 0 flat slots (live in `texts[]`).
 // `color` params occupy 4 flat slots [R, G, B, A].
-pub const IDX_MODEL_PRESET: usize = 0;
+pub const IDX_CUTOUT_MODE: usize = 0;
+pub const IDX_MODEL_PRESET: usize = 1;
 // text: model_path -> texts[0]
-pub const IDX_CACHE_MODE: usize = 1;
+pub const IDX_CACHE_MODE: usize = 2;
+pub const IDX_PRECACHE_ENABLE: usize = 3;
 // text: cache_dir -> texts[1]
-pub const IDX_PRECACHE_RADIUS: usize = 2;
-pub const IDX_EDGE_BAND: usize = 3;
-pub const IDX_EDGE_KEY_STRENGTH: usize = 4;
-pub const IDX_HOLE_PUNCH: usize = 5;
-pub const IDX_HOLE_THRESHOLD: usize = 6;
-pub const IDX_EDGE_SHIFT: usize = 7;
-pub const IDX_EDGE_FEATHER: usize = 8;
-pub const IDX_BLACK_CLIP: usize = 9;
-pub const IDX_WHITE_CLIP: usize = 10;
-pub const IDX_GAMMA: usize = 11;
-pub const IDX_INVERT_MATTE: usize = 12;
-pub const IDX_DESPILL_MODE: usize = 13;
-pub const IDX_DESPILL_STRENGTH: usize = 14;
-pub const IDX_BG_COLOR_R: usize = 15;
-pub const IDX_BG_COLOR_G: usize = 16;
-pub const IDX_BG_COLOR_B: usize = 17;
+pub const IDX_PRECACHE_RADIUS: usize = 4;
+pub const IDX_EDGE_BAND: usize = 5;
+pub const IDX_EDGE_KEY_STRENGTH: usize = 6;
+pub const IDX_HOLE_PUNCH: usize = 7;
+pub const IDX_HOLE_THRESHOLD: usize = 8;
+pub const IDX_LOCK_INTERIOR: usize = 9;
+pub const IDX_EDGE_SHIFT: usize = 10;
+pub const IDX_EDGE_FEATHER: usize = 11;
+pub const IDX_BLACK_CLIP: usize = 12;
+pub const IDX_WHITE_CLIP: usize = 13;
+pub const IDX_GAMMA: usize = 14;
+pub const IDX_INVERT_MATTE: usize = 15;
+pub const IDX_DESPILL_MODE: usize = 16;
+pub const IDX_DESPILL_STRENGTH: usize = 17;
+pub const IDX_BG_COLOR_R: usize = 18;
+pub const IDX_BG_COLOR_G: usize = 19;
+pub const IDX_BG_COLOR_B: usize = 20;
 #[allow(dead_code)]
-pub const IDX_BG_COLOR_A: usize = 18;
-pub const IDX_OUTPUT_MODE: usize = 19;
-pub const IDX_MIX: usize = 20;
+pub const IDX_BG_COLOR_A: usize = 21;
+pub const IDX_OUTPUT_MODE: usize = 22;
+pub const IDX_MIX: usize = 23;
 
 #[cfg(test)]
-pub const FLAT_LEN: usize = 21;
+pub const FLAT_LEN: usize = 24;
 
 pub fn manifest() -> Value {
     json!({
@@ -48,8 +51,19 @@ pub fn manifest() -> Value {
         "category": "MOS 视效",
         "version": HELPER_VERSION,
         "author": "MOSSLS",
-        "description": "混合语义边界抠像插件（AI 分内外防串色 + 边界带纯色精准反解与去溢色）：AI 锁死内部主体与外部纯色，仅在内外边缘细带执行色键反解与溢色消除；内置 RLE 永久磁盘缓存、一键全面推理与手动释放。",
+        "description": "双模式 AI 抠像插件（绿幕/纯色模式 + 视频正常抠像模式）：内部实心锁定防白场拉高变透明，绿幕模式自动挖除封闭背景洞/缝隙与边缘反解去溢色；内置 RLE 永久磁盘缓存、手动一键预缓存开关与底部进度条。",
         "params": [
+            {
+                "id": "cutout_mode",
+                "name": "抠像模式",
+                "group": "抠像引擎",
+                "type": "popup",
+                "options": [
+                    "绿幕 / 纯色模式（防串色 + 挖洞 + 去溢色）",
+                    "视频模式（通用 AI 正常抠像）"
+                ],
+                "default": 0
+            },
             {
                 "id": "model_preset",
                 "name": "AI 模型",
@@ -77,12 +91,18 @@ pub fn manifest() -> Value {
                 "group": "永久缓存",
                 "type": "popup",
                 "options": [
-                    "正常（读写永久缓存）",
-                    "一键全面推理（预缓存整段）",
+                    "读写永久缓存",
                     "仅读缓存（不触发推理）",
                     "手动释放全部缓存"
                 ],
                 "default": 0
+            },
+            {
+                "id": "precache_enable",
+                "name": "一键全面推理（手动缓存开关）",
+                "group": "永久缓存",
+                "type": "checkbox",
+                "default": false
             },
             {
                 "id": "cache_dir",
@@ -147,6 +167,13 @@ pub fn manifest() -> Value {
                 "decimals": 2
             },
             {
+                "id": "lock_interior",
+                "name": "内部实心锁定 (防白场变透明)",
+                "group": "内外边界精修 (实时)",
+                "type": "checkbox",
+                "default": true
+            },
+            {
                 "id": "edge_shift",
                 "name": "边缘收缩/扩张 (px)",
                 "group": "内外边界精修 (实时)",
@@ -175,7 +202,7 @@ pub fn manifest() -> Value {
                 "name": "黑场裁剪 (背景归零)",
                 "group": "内外边界精修 (实时)",
                 "type": "slider",
-                "default": 0.03,
+                "default": 0.04,
                 "min": 0.0,
                 "max": 0.95,
                 "sliderMin": 0.0,
@@ -187,7 +214,7 @@ pub fn manifest() -> Value {
                 "name": "白场裁剪 (主体实心)",
                 "group": "内外边界精修 (实时)",
                 "type": "slider",
-                "default": 0.97,
+                "default": 0.85,
                 "min": 0.05,
                 "max": 1.0,
                 "sliderMin": 0.50,
@@ -296,6 +323,10 @@ fn text_at(texts: &[String], idx: usize) -> String {
 }
 
 pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
+    let cutout_mode = match i_at(flat, IDX_CUTOUT_MODE, 0).clamp(0, 1) {
+        0 => CutoutMode::ChromaScreen,
+        _ => CutoutMode::NormalVideo,
+    };
     let model_preset = match i_at(flat, IDX_MODEL_PRESET, 0).clamp(0, 4) {
         0 => ModelPreset::Auto,
         1 => ModelPreset::BiRefNetLite,
@@ -303,10 +334,9 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
         3 => ModelPreset::U2Netp,
         _ => ModelPreset::Custom,
     };
-    let cache_mode = match i_at(flat, IDX_CACHE_MODE, 0).clamp(0, 3) {
+    let cache_mode = match i_at(flat, IDX_CACHE_MODE, 0).clamp(0, 2) {
         0 => CacheMode::Normal,
-        1 => CacheMode::PreCacheAll,
-        2 => CacheMode::ReadOnly,
+        1 => CacheMode::ReadOnly,
         _ => CacheMode::ClearAll,
     };
     let despill_mode = match i_at(flat, IDX_DESPILL_MODE, 0).clamp(0, 4) {
@@ -325,19 +355,22 @@ pub fn parse_params(flat: &[f64], texts: &[String]) -> Params {
     };
 
     Params {
+        cutout_mode,
         model_preset,
         model_path: text_at(texts, 0),
         cache_mode,
+        precache_enable: b_at(flat, IDX_PRECACHE_ENABLE, false),
         cache_dir: text_at(texts, 1),
         precache_radius: i_at(flat, IDX_PRECACHE_RADIUS, 120).clamp(1, 600) as usize,
         edge_band: f_at(flat, IDX_EDGE_BAND, 6.0).clamp(0.0, 20.0) as f32,
         edge_key_strength: f_at(flat, IDX_EDGE_KEY_STRENGTH, 90.0).clamp(0.0, 100.0) as f32,
         hole_punch: b_at(flat, IDX_HOLE_PUNCH, true),
         hole_threshold: f_at(flat, IDX_HOLE_THRESHOLD, 0.68).clamp(0.35, 0.98) as f32,
+        lock_interior: b_at(flat, IDX_LOCK_INTERIOR, true),
         edge_shift: f_at(flat, IDX_EDGE_SHIFT, 0.0).clamp(-12.0, 12.0) as f32,
         edge_feather: f_at(flat, IDX_EDGE_FEATHER, 0.5).clamp(0.0, 12.0) as f32,
-        black_clip: f_at(flat, IDX_BLACK_CLIP, 0.03).clamp(0.0, 0.95) as f32,
-        white_clip: f_at(flat, IDX_WHITE_CLIP, 0.97).clamp(0.05, 1.0) as f32,
+        black_clip: f_at(flat, IDX_BLACK_CLIP, 0.04).clamp(0.0, 0.95) as f32,
+        white_clip: f_at(flat, IDX_WHITE_CLIP, 0.85).clamp(0.05, 1.0) as f32,
         gamma: f_at(flat, IDX_GAMMA, 1.0).clamp(0.2, 3.0) as f32,
         invert_matte: b_at(flat, IDX_INVERT_MATTE, false),
         despill_mode,
